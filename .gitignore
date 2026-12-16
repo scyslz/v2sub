@@ -4,11 +4,11 @@ data/
 out/
 *.log
 
-# 编译产物
+# 编译产物（/ 前缀表示只忽略仓库根下的文件，不影响 cmd/v2sub 目录）
 bin/
-v2sub
-v2sub-linux-*
-dist/
+/v2sub
+/v2sub-linux-*
+/dist/
 
 # 调试用的规则快照
 rules.json
