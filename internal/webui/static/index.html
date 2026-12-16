@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v2sub 订阅面板</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>v2sub 订阅面板</h1>
+      <p class="sub">动态端口映射 · 上游 API → v2ray 订阅</p>
+    </div>
+    <div class="controls">
+      <span id="health-pill" class="pill">加载中…</span>
+      <button id="btn-refresh" class="btn primary" type="button">立即刷新</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="banner" class="banner" hidden></div>
+
+    <section class="card token-card" aria-label="访问令牌">
+      <label for="token-input">访问令牌（token，可选）</label>
+      <div class="token-row">
+        <input id="token-input" type="password" placeholder="服务端配置了 token 时填写（回车或离开输入框即保存）" autocomplete="off" spellcheck="false">
+        <button id="btn-clear-token" class="link-btn" type="button" hidden>清除令牌</button>
+      </div>
+      <p id="token-hint" class="hint"></p>
+      <div class="token-row secondary">
+        <button id="btn-rotate-uuid" class="link-btn" type="button">重置订阅 UUID</button>
+        <span class="muted small">重置后旧的订阅地址和二维码立即失效，需重新导入客户端</span>
+      </div>
+    </section>
+
+    <section id="stats" class="stats" aria-label="概况"></section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>订阅列表</h2>
+        <span class="muted small">单个订阅：<code>GET /sub/&lt;name&gt;</code></span>
+      </div>
+      <div id="subs"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>全部订阅</h2>
+        <span class="muted small">合并所有可用订阅：<code>GET /sub/all</code></span>
+      </div>
+      <div class="actions">
+        <button class="btn" type="button" data-action="view-all" id="btn-view-all">查看全部</button>
+        <button class="btn" type="button" data-action="copy-all-url">复制全部订阅地址</button>
+      </div>
+      <div id="all-view" hidden></div>
+    </section>
+
+    <section class="card">
+      <h2>上游 Provider 状态</h2>
+      <div id="providers"></div>
+    </section>
+
+    <section class="card">
+      <h2>v2ray 配置输出状态</h2>
+      <div id="v2ray"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

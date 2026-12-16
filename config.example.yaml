@@ -1,0 +1,77 @@
+# v2sub 示例配置
+# 复制为 config.yaml 后按需修改；令牌通过环境变量注入，不要把真实令牌写进文件。
+#
+# 启动：
+#   export GATELY_TOKEN=gtl_xxx        # Gately「API 令牌」页创建，需要 stun:read 权限
+#   export SUB_TOKEN=$(openssl rand -hex 16)   # 可选：下游订阅访问令牌，留空则不鉴权
+#   go run ./cmd/v2sub -config config.yaml
+
+listen: "0.0.0.0:8080"        # 监听所有网卡，便于局域网客户端拉取；对外暴露前务必设置 token 并放在反向代理/TLS 之后
+data_dir: "./data"            # 持久化状态（上次成功快照、版本号）；空字符串表示不落盘
+output_dir: "./out"           # 生成的 v2ray 服务端配置输出目录
+refresh_interval: "1m"        # 后台刷新间隔；订阅内容变化时版本号 +1
+token: "${SUB_TOKEN}"         # 下游访问令牌；不设置环境变量 SUB_TOKEN 时请改为 ""
+format: base64                # 订阅默认格式：base64 | json（可用 ?format=json 按请求覆盖）
+
+providers:
+  - name: gately
+    url: "http://192.168.1.2:16680/api/stun/rules"   # Gately 管理 API：GET {base_url}/api/stun/rules
+    headers:
+      Authorization: "Bearer ${GATELY_TOKEN}"        # Gately API 令牌（stun:read）
+      Accept: "application/json"
+    timeout: "10s"
+    retries: 2                  # 仅对网络错误 / 5xx / 429 重试；401/403 不重试
+    min_interval: "5s"          # 两次上游请求的最小间隔（手动刷新不受限）
+    cache_ttl: "30s"            # 后台刷新复用最近成功快照的时间
+
+subscriptions:
+  # name 对应 Gately STUN 规则的 name 字段（也可把 name_field 改为 "key" 按规则 key 匹配）
+  - name: nas
+    provider: gately
+    # 可选：v2ray 服务端固定监听端口，对应 Gately 的 STUN 转发端口 localPort。
+    # 设置后服务端配置用这个固定端口，客户端订阅链接仍用动态的 state.publicAddr 端口。
+    # 留空则沿用旧行为：服务端与客户端共用动态公网端口。
+    # server_port: 50443
+    port:
+      selector: "[*]"               # 规则数组：[*] 或 rules[*] 等指向数组的路径
+      name_field: "name"            # 用来与订阅 name 比较的字段
+      value_field: "state.publicAddr"  # "IP:端口" 或纯端口
+      status_field: "state.status"  # 可选：状态字段
+      status_ok: "ok"               # 可选：只有等于该值才算可用
+      enabled_field: "enable"       # 可选：规则 enable=false 时视为不可用
+      ip_field: "state.publicAddr"  # 可选：提供 {IP} 占位符（取主机部分）
+    client:
+      protocol: vmess
+      host: "vpn.example.com"
+      uuid: "00000000-0000-0000-0000-000000000000"
+      alter_id: 0
+      network: tcp
+      tls: false
+      remark: "nas-{PORT}"
+
+  # 路径模式示例：JSON 是对象而不是数组时，用 path + {name} 取值
+  - name: web
+    provider: gately
+    port:
+      selector: "[*]"
+      name_field: "name"
+      value_field: "state.publicAddr"
+      status_field: "state.status"
+      status_ok: "ok"
+      enabled_field: "enable"
+    client:
+      protocol: vless
+      host: "vpn.example.com"
+      uuid: "11111111-1111-1111-1111-111111111111"
+      network: ws
+      path: "/ws-{PORT}"
+      sni: "vpn.example.com"
+      tls: true
+      remark: "web-{PORT}"
+
+v2ray:
+  template_file: "./template.json"
+  mode: combined                # combined（单份合并配置）| per_mapping（每个映射一个文件）
+  apply: write_only             # write_only | reload_cmd | restart_cmd
+  reload_cmd: ""                # 例："systemctl reload v2ray"（由部署方提供）
+  restart_cmd: ""               # 例："systemctl restart v2ray"

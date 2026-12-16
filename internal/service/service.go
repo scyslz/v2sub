@@ -1,0 +1,810 @@
+// Package service wires extraction, publishing and v2ray config generation
+// into a refreshable state machine.
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"v2sub/internal/config"
+	"v2sub/internal/extract"
+	"v2sub/internal/provider"
+	"v2sub/internal/sharelink"
+	"v2sub/internal/v2ray"
+)
+
+// Error kinds exposed in metadata.
+const (
+	ErrKindNotFound     = "not_found"        // rule missing in current snapshot
+	ErrKindUnavailable  = "unavailable"      // rule exists but not usable (disabled / status / empty)
+	ErrKindInvalid      = "invalid_value"    // matched value is not a valid port
+	ErrKindProviderDown = "provider_no_data" // provider never had a successful fetch
+	ErrKindRender       = "render_error"     // client link could not be rendered
+)
+
+// SubState is the published state of one subscription.
+type SubState struct {
+	Name        string          `json:"name"`
+	Provider    string          `json:"provider"`
+	Available   bool            `json:"available"`
+	Port        int             `json:"port,omitempty"`
+	IP          string          `json:"ip,omitempty"`
+	Key         string          `json:"key,omitempty"`
+	Version     int64           `json:"version"`
+	ContentHash string          `json:"content_hash,omitempty"`
+	UpdatedAt   time.Time       `json:"updated_at"`
+	Stale       bool            `json:"stale"`
+	Error       string          `json:"error,omitempty"`
+	ErrorKind   string          `json:"error_kind,omitempty"`
+	Warning     string          `json:"warning,omitempty"`
+	Format      string          `json:"format"`
+	UUID        string          `json:"uuid,omitempty"`
+	Node        *sharelink.Node `json:"-"`
+	Link        string          `json:"-"`
+}
+
+// Clone returns a copy safe to hand out.
+type ProviderStatus struct {
+	Name          string     `json:"name"`
+	URL           string     `json:"url"`
+	HasData       bool       `json:"has_data"`
+	FetchedAt     *time.Time `json:"fetched_at,omitempty"`
+	LastAttemptAt *time.Time `json:"last_attempt_at,omitempty"`
+	StatusCode    int        `json:"last_status_code,omitempty"`
+	LastError     string     `json:"last_error,omitempty"`
+	AuthError     bool       `json:"auth_error"`
+	Stale         bool       `json:"stale"`
+	NextRefreshAt time.Time  `json:"next_refresh_at"`
+}
+
+// ApplyStatus reports the last v2ray output application.
+type ApplyStatus struct {
+	Mode        string     `json:"mode"`
+	OutputDir   string     `json:"output_dir"`
+	Files       []string   `json:"files,omitempty"`
+	Removed     []string   `json:"removed,omitempty"`
+	CommandRan  string     `json:"command_ran,omitempty"`
+	AppliedAt   *time.Time `json:"applied_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
+	UpToDate    bool       `json:"up_to_date"`
+	LastAttempt *time.Time `json:"last_attempt_at,omitempty"`
+}
+
+// Service is the core application.
+type Service struct {
+	cfg       *config.Config
+	log       *slog.Logger
+	providers map[string]*provider.Provider
+	provOrder []string
+	tmpl      *v2ray.Template
+	writer    *v2ray.Writer
+
+	refreshMu sync.Mutex
+
+	mu              sync.RWMutex
+	subs            map[string]*SubState
+	subOrder        []string
+	lastRefresh     time.Time
+	lastRefreshErr  string
+	apply           ApplyStatus
+	lastOutputHash  string
+	allUUID         string
+	legacySubUUID   string
+	statePath       string
+	now             func() time.Time
+	refreshInterval time.Duration
+	pendingMappings []v2ray.Mapping
+}
+
+// persisted is the on-disk state kept in data_dir between runs.
+type persisted struct {
+	Providers     map[string]persistedProvider `json:"providers"`
+	Subscriptions map[string]persistedSub      `json:"subscriptions"`
+	LastOutput    string                       `json:"last_output_hash,omitempty"`
+	AllUUID       string                       `json:"all_uuid,omitempty"`
+	SubUUID       string                       `json:"sub_uuid,omitempty"` // legacy global UUID, migrated to allUUID
+	Apply         *persistedApply              `json:"apply,omitempty"`
+}
+
+type persistedProvider struct {
+	Data        json.RawMessage `json:"data,omitempty"`
+	FetchedAt   time.Time       `json:"fetched_at,omitempty"`
+	LastAttempt time.Time       `json:"last_attempt,omitempty"`
+	StatusCode  int             `json:"status_code,omitempty"`
+	LastError   string          `json:"last_error,omitempty"`
+	AuthError   bool            `json:"auth_error,omitempty"`
+}
+
+type persistedSub struct {
+	UUID        string    `json:"uuid,omitempty"`
+	Version     int64     `json:"version"`
+	ContentHash string    `json:"content_hash,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at,omitempty"`
+	Available   bool      `json:"available"`
+	Port        int       `json:"port,omitempty"`
+	IP          string    `json:"ip,omitempty"`
+	Key         string    `json:"key,omitempty"`
+}
+
+type persistedApply struct {
+	AppliedAt *time.Time `json:"applied_at,omitempty"`
+	LastError string     `json:"last_error,omitempty"`
+	Files     []string   `json:"files,omitempty"`
+}
+
+// uuidPattern guards against a corrupted state file injecting path separators
+// into the subscription URL prefix.
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// newUUID returns a random RFC 4122 version 4 UUID.
+func newUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// New builds the service, loads persisted state and performs the initial
+// refresh. Template/config errors are returned; upstream errors are not.
+func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	tmpl, err := v2ray.LoadTemplate(cfg.V2Ray.TemplateFile)
+	if err != nil {
+		return nil, err
+	}
+	writer, err := v2ray.NewWriter(v2ray.WriteOptions{
+		OutputDir:  cfg.OutputDir,
+		Apply:      cfg.V2Ray.Apply,
+		ReloadCmd:  cfg.V2Ray.ReloadCmd,
+		RestartCmd: cfg.V2Ray.RestartCmd,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s := &Service{
+		cfg:             cfg,
+		log:             log,
+		providers:       map[string]*provider.Provider{},
+		tmpl:            tmpl,
+		writer:          writer,
+		subs:            map[string]*SubState{},
+		now:             time.Now,
+		refreshInterval: cfg.RefreshInterval.Duration,
+	}
+	for _, pc := range cfg.Providers {
+		s.providers[pc.Name] = provider.New(pc)
+		s.provOrder = append(s.provOrder, pc.Name)
+	}
+	for _, sc := range cfg.Subscriptions {
+		format := sc.Format
+		if format == "" {
+			format = cfg.Format
+		}
+		s.subs[sc.Name] = &SubState{
+			Name:     sc.Name,
+			Provider: sc.Provider,
+			Format:   format,
+		}
+		s.subOrder = append(s.subOrder, sc.Name)
+	}
+	s.apply = ApplyStatus{Mode: cfg.V2Ray.Mode, OutputDir: cfg.OutputDir, UpToDate: true}
+
+	if cfg.DataDir != "" {
+		s.statePath = filepath.Join(cfg.DataDir, "state.json")
+		s.loadState()
+	}
+	// Each subscription gets its own UUID so one link cannot reach another;
+	// /sub/all gets a separate one. Persist them so URLs survive restarts.
+	if !uuidPattern.MatchString(s.allUUID) {
+		if uuidPattern.MatchString(s.legacySubUUID) {
+			s.allUUID = s.legacySubUUID // migrate the old global UUID to the all-link
+		} else {
+			u, err := newUUID()
+			if err != nil {
+				return nil, fmt.Errorf("生成 all UUID 失败: %w", err)
+			}
+			s.allUUID = u
+		}
+	}
+	for _, st := range s.subs {
+		if !uuidPattern.MatchString(st.UUID) {
+			u, err := newUUID()
+			if err != nil {
+				return nil, fmt.Errorf("生成订阅 %s 的 UUID 失败: %w", st.Name, err)
+			}
+			st.UUID = u
+		}
+	}
+	s.saveStateLocked()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	s.Refresh(ctx, true)
+	return s, nil
+}
+
+// Config returns the service config.
+func (s *Service) Config() *config.Config { return s.cfg }
+
+// SubUUID is the UUID of one subscription, used in /sub/<uuid>/<name>.
+func (s *Service) SubUUID(name string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if st, ok := s.subs[name]; ok {
+		return st.UUID
+	}
+	return ""
+}
+
+// AllUUID is the UUID for /sub/<uuid>, the combined subscription.
+func (s *Service) AllUUID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.allUUID
+}
+
+// RotateSubUUID rotates one subscription's UUID. Other subscriptions keep
+// theirs, so their published links stay valid.
+func (s *Service) RotateSubUUID(name string) (string, error) {
+	u, err := newUUID()
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	st, ok := s.subs[name]
+	if !ok {
+		s.mu.Unlock()
+		return "", fmt.Errorf("未知的订阅: %s", name)
+	}
+	st.UUID = u
+	s.saveStateLocked()
+	s.mu.Unlock()
+	return u, nil
+}
+
+// RotateAllUUID rotates the UUID of the combined subscription.
+func (s *Service) RotateAllUUID() (string, error) {
+	u, err := newUUID()
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.allUUID = u
+	s.saveStateLocked()
+	s.mu.Unlock()
+	return u, nil
+}
+
+// RotateAllUUIDs rotates every subscription UUID and the all-link UUID.
+func (s *Service) RotateAllUUIDs() (string, error) {
+	u, err := s.RotateAllUUID()
+	if err != nil {
+		return "", err
+	}
+	for name := range s.subs {
+		if _, err := s.RotateSubUUID(name); err != nil {
+			return "", err
+		}
+	}
+	return u, nil
+}
+
+func (s *Service) loadState() {
+	b, err := os.ReadFile(s.statePath)
+	if err != nil {
+		return
+	}
+	var p persisted
+	if err := json.Unmarshal(b, &p); err != nil {
+		s.log.Warn("忽略损坏的状态文件", "path", s.statePath, "error", err)
+		return
+	}
+	for name, pp := range p.Providers {
+		prov, ok := s.providers[name]
+		if !ok {
+			continue
+		}
+		if len(pp.Data) > 0 && !pp.FetchedAt.IsZero() {
+			data, err := extract.DecodeJSON(pp.Data)
+			if err == nil {
+				var lastErr error
+				if pp.LastError != "" {
+					lastErr = errors.New(pp.LastError)
+				}
+				prov.Restore(data, pp.FetchedAt, pp.LastAttempt, pp.StatusCode, lastErr, pp.AuthError)
+			}
+		}
+	}
+	for name, ps := range p.Subscriptions {
+		st, ok := s.subs[name]
+		if !ok {
+			continue
+		}
+		st.Version = ps.Version
+		st.ContentHash = ps.ContentHash
+		st.UpdatedAt = ps.UpdatedAt
+		st.Available = ps.Available
+		st.Port = ps.Port
+		st.IP = ps.IP
+		st.Key = ps.Key
+	}
+	s.lastOutputHash = p.LastOutput
+	if uuidPattern.MatchString(p.AllUUID) {
+		s.allUUID = p.AllUUID
+	}
+	if uuidPattern.MatchString(p.SubUUID) {
+		s.legacySubUUID = p.SubUUID
+	}
+	for name, ps := range p.Subscriptions {
+		if st, ok := s.subs[name]; ok && uuidPattern.MatchString(ps.UUID) {
+			st.UUID = ps.UUID
+		}
+	}
+	if p.Apply != nil {
+		s.apply.AppliedAt = p.Apply.AppliedAt
+		s.apply.LastError = p.Apply.LastError
+		s.apply.Files = p.Apply.Files
+		s.apply.UpToDate = p.Apply.LastError == ""
+	}
+}
+
+func (s *Service) saveStateLocked() {
+	if s.statePath == "" {
+		return
+	}
+	p := persisted{
+		Providers:     map[string]persistedProvider{},
+		Subscriptions: map[string]persistedSub{},
+		LastOutput:    s.lastOutputHash,
+		AllUUID:       s.allUUID,
+	}
+	for name, prov := range s.providers {
+		snap := prov.Snapshot()
+		pp := persistedProvider{
+			FetchedAt:   snap.FetchedAt,
+			LastAttempt: snap.LastAttempt,
+			StatusCode:  snap.StatusCode,
+			AuthError:   snap.AuthError,
+		}
+		if snap.LastError != nil {
+			pp.LastError = snap.LastError.Error()
+		}
+		if snap.HasData {
+			if raw, err := json.Marshal(snap.Data); err == nil {
+				pp.Data = raw
+			}
+		}
+		p.Providers[name] = pp
+	}
+	for name, st := range s.subs {
+		p.Subscriptions[name] = persistedSub{
+			UUID: st.UUID, Version: st.Version, ContentHash: st.ContentHash, UpdatedAt: st.UpdatedAt,
+			Available: st.Available, Port: st.Port, IP: st.IP, Key: st.Key,
+		}
+	}
+	p.Apply = &persistedApply{AppliedAt: s.apply.AppliedAt, LastError: s.apply.LastError, Files: s.apply.Files}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		s.log.Warn("序列化状态失败", "error", err)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(s.statePath), 0o700); err != nil {
+		s.log.Warn("创建 data_dir 失败", "error", err)
+		return
+	}
+	tmp := s.statePath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		s.log.Warn("写入状态失败", "error", err)
+		return
+	}
+	if err := os.Rename(tmp, s.statePath); err != nil {
+		s.log.Warn("保存状态失败", "error", err)
+		_ = os.Remove(tmp)
+	}
+}
+
+// Refresh fetches providers (honouring cache_ttl/min_interval unless force),
+// re-evaluates all subscriptions, persists state and applies v2ray configs
+// when the generated output changed.
+func (s *Service) Refresh(ctx context.Context, force bool) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	now := s.now().UTC()
+	// 1. Fetch providers (sequentially; independent providers could be
+	// parallelised, but the count is small and retries already bound latency).
+	type fetchResult struct {
+		name    string
+		fetched bool
+		err     error
+	}
+	results := make([]fetchResult, 0, len(s.provOrder))
+	for _, name := range s.provOrder {
+		prov := s.providers[name]
+		snap, fetched, err := prov.Fetch(ctx, force)
+		results = append(results, fetchResult{name: name, fetched: fetched, err: err})
+		if err != nil {
+			s.log.Warn("上游拉取失败", "provider", name, "error", err, "has_old_data", snap.HasData)
+		} else if fetched {
+			s.log.Info("上游拉取成功", "provider", name, "fetched_at", snap.FetchedAt)
+		}
+	}
+
+	s.mu.Lock()
+	var refreshErrs []string
+	for _, r := range results {
+		if r.err != nil {
+			refreshErrs = append(refreshErrs, fmt.Sprintf("%s: %v", r.name, r.err))
+		}
+	}
+	if len(refreshErrs) > 0 {
+		s.lastRefreshErr = strings.Join(refreshErrs, "; ")
+	} else {
+		s.lastRefreshErr = ""
+	}
+	s.lastRefresh = now
+	s.evaluateLocked(now)
+	s.saveStateLocked()
+	s.mu.Unlock()
+
+	// 2. Apply v2ray config if the desired output changed.
+	s.applyOutput(ctx)
+}
+
+func (s *Service) evaluateLocked(now time.Time) {
+	subCfg := map[string]config.Subscription{}
+	for _, sc := range s.cfg.Subscriptions {
+		subCfg[sc.Name] = sc
+	}
+	var mappings []v2ray.Mapping
+	for _, name := range s.subOrder {
+		st := s.subs[name]
+		sc := subCfg[name]
+		prov := s.providers[sc.Provider]
+		snap := prov.Snapshot()
+		st.Stale = !snap.HasData || snap.LastError != nil
+		st.Warning = ""
+		st.Node = nil
+		st.Link = ""
+		st.Available = false
+		st.Port = 0
+		st.IP = ""
+		st.Key = ""
+
+		switch {
+		case !snap.HasData:
+			st.ErrorKind = ErrKindProviderDown
+			if snap.LastError != nil {
+				st.Error = fmt.Sprintf("provider %q 尚未成功拉取: %v", sc.Provider, snap.LastError)
+			} else {
+				st.Error = fmt.Sprintf("provider %q 尚未成功拉取", sc.Provider)
+			}
+		default:
+			spec := extract.Spec{
+				Path: sc.Port.Path, Selector: sc.Port.Selector, NameField: sc.Port.NameField,
+				ValueField: sc.Port.ValueField, StatusField: sc.Port.StatusField, StatusOK: sc.Port.StatusOK,
+				EnabledField: sc.Port.EnabledField, IPField: sc.Port.IPField,
+			}
+			res, err := extract.Resolve(snap.Data, spec, name, sc.Provider)
+			if err != nil {
+				st.Error = err.Error()
+				switch extract.KindOf(err) {
+				case extract.KindNotFound:
+					st.ErrorKind = ErrKindNotFound
+				case extract.KindUnavailable:
+					st.ErrorKind = ErrKindUnavailable
+				default:
+					st.ErrorKind = ErrKindInvalid
+				}
+				if snap.LastError != nil {
+					st.Error += fmt.Sprintf("（上游当前不可达，使用上次成功快照: %v）", snap.LastError)
+				}
+			} else {
+				st.Warning = res.Warning
+				if res.Warning != "" {
+					s.log.Warn("订阅取值警告", "name", name, "warning", res.Warning)
+				}
+				ip := res.IP
+				node, rerr := sharelink.Render(sc.Client, name, res.Port, ip, res.Key)
+				if rerr != nil {
+					st.ErrorKind = ErrKindRender
+					st.Error = rerr.Error()
+				} else {
+					st.Available = true
+					st.Port = res.Port
+					st.IP = ip
+					st.Key = res.Key
+					st.Node = &node
+					st.Link = node.URI
+					st.Error = ""
+					st.ErrorKind = ""
+					// The v2ray server listens on a fixed forward/local port; the
+					// client subscription link uses the dynamic public port.
+					serverPort := res.Port
+					if sc.ServerPort > 0 {
+						serverPort = sc.ServerPort
+					}
+					mappings = append(mappings, v2ray.Mapping{Name: name, Port: serverPort, IP: ip, Key: res.Key})
+				}
+			}
+		}
+
+		// Version/content hash: change when the published content changes.
+		content := "unavailable"
+		if st.Available {
+			content = st.Link
+		}
+		sum := sha256.Sum256([]byte(content))
+		hash := hex.EncodeToString(sum[:])
+		if hash != st.ContentHash {
+			st.Version++
+			st.ContentHash = hash
+			st.UpdatedAt = now
+		}
+		if st.UpdatedAt.IsZero() {
+			st.UpdatedAt = now
+		}
+	}
+	s.pendingMappings = mappings
+}
+
+// ApplyOutput builds and writes v2ray configs for the current usable mappings.
+func (s *Service) applyOutput(ctx context.Context) {
+	// Expose the mappings captured during evaluation.
+	mappings := s.pendingMappings
+	s.pendingMappings = nil
+
+	s.mu.RLock()
+	available := 0
+	for _, st := range s.subs {
+		if st.Available {
+			available++
+		}
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	now := s.now().UTC()
+	attempt := now
+	s.apply.LastAttempt = &attempt
+	s.mu.Unlock()
+
+	var files []v2ray.NamedFile
+	var renderErr error
+	if available == 0 {
+		renderErr = fmt.Errorf("当前没有可用的映射，保留上一份 v2ray 输出不变")
+	} else if s.cfg.V2Ray.Mode == "combined" {
+		data, err := s.tmpl.BuildCombined(mappings)
+		if err != nil {
+			renderErr = err
+		} else {
+			files = []v2ray.NamedFile{{Name: v2ray.CombinedFileName, Data: data}}
+		}
+	} else {
+		f, err := s.tmpl.BuildPerMapping(mappings)
+		if err != nil {
+			renderErr = err
+		} else {
+			files = f
+		}
+	}
+
+	if renderErr != nil {
+		s.log.Warn("生成 v2ray 配置失败，保留上一份输出", "error", renderErr)
+		s.mu.Lock()
+		s.apply.LastError = renderErr.Error()
+		s.apply.UpToDate = false
+		s.saveStateLocked()
+		s.mu.Unlock()
+		return
+	}
+
+	// Hash the desired output set; skip writing when unchanged.
+	h := sha256.New()
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	for _, f := range files {
+		h.Write([]byte(f.Name))
+		h.Write([]byte{0})
+		h.Write(f.Data)
+		h.Write([]byte{0})
+	}
+	outHash := hex.EncodeToString(h.Sum(nil))
+
+	s.mu.RLock()
+	sameOutput := outHash == s.lastOutputHash && s.apply.LastError == ""
+	s.mu.RUnlock()
+	if sameOutput {
+		s.mu.Lock()
+		s.apply.UpToDate = true
+		s.mu.Unlock()
+		return
+	}
+
+	res, err := s.writer.Apply(ctx, files)
+	s.mu.Lock()
+	appliedAt := s.now().UTC()
+	s.apply.AppliedAt = &appliedAt
+	if err != nil {
+		s.apply.LastError = err.Error()
+		s.apply.UpToDate = false
+		s.log.Warn("应用 v2ray 配置失败", "error", err)
+	} else {
+		s.lastOutputHash = outHash
+		s.apply.LastError = ""
+		s.apply.UpToDate = true
+		s.apply.Files = res.Files
+		s.apply.Removed = res.Removed
+		s.apply.CommandRan = res.CommandRan
+		s.log.Info("v2ray 配置已更新", "mode", s.cfg.V2Ray.Mode, "files", res.Files, "command", res.CommandRan)
+	}
+	s.saveStateLocked()
+	s.mu.Unlock()
+}
+
+// Run starts the periodic refresh loop and blocks until ctx is cancelled.
+func (s *Service) Run(ctx context.Context) {
+	ticker := time.NewTicker(s.refreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			rctx, cancel := context.WithTimeout(ctx, s.refreshInterval+time.Minute)
+			s.Refresh(rctx, false)
+			cancel()
+		}
+	}
+}
+
+// --- Read APIs ---
+
+// Subscription returns a copy of the named subscription state.
+func (s *Service) Subscription(name string) (SubState, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.subs[name]
+	if !ok {
+		return SubState{}, false
+	}
+	cp := *st
+	if st.Node != nil {
+		n := *st.Node
+		cp.Node = &n
+	}
+	return cp, true
+}
+
+// Subscriptions returns copies of all subscription states in config order.
+func (s *Service) Subscriptions() []SubState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]SubState, 0, len(s.subOrder))
+	for _, name := range s.subOrder {
+		st := s.subs[name]
+		cp := *st
+		if st.Node != nil {
+			n := *st.Node
+			cp.Node = &n
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+// Providers returns status for every provider in config order.
+func (s *Service) Providers() []ProviderStatus {
+	now := s.now().UTC()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ProviderStatus, 0, len(s.provOrder))
+	for _, name := range s.provOrder {
+		prov := s.providers[name]
+		snap := prov.Snapshot()
+		ps := ProviderStatus{
+			Name:          name,
+			URL:           sanitizeURL(prov.Config().URL),
+			HasData:       snap.HasData,
+			StatusCode:    snap.StatusCode,
+			AuthError:     snap.AuthError,
+			Stale:         !snap.HasData || snap.LastError != nil,
+			NextRefreshAt: prov.NextRefresh(now),
+		}
+		if snap.LastError != nil {
+			ps.LastError = snap.LastError.Error()
+		}
+		if snap.HasData && !snap.FetchedAt.IsZero() {
+			t := snap.FetchedAt
+			ps.FetchedAt = &t
+		}
+		if !snap.LastAttempt.IsZero() {
+			t := snap.LastAttempt
+			ps.LastAttemptAt = &t
+		}
+		out = append(out, ps)
+	}
+	return out
+}
+
+func sanitizeURL(raw string) string {
+	// Strip userinfo, query and fragment to avoid leaking tokens.
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		raw = raw[:i]
+	}
+	if i := strings.Index(raw, "://"); i >= 0 {
+		rest := raw[i+3:]
+		if at := strings.LastIndex(rest, "@"); at >= 0 {
+			raw = raw[:i+3] + rest[at+1:]
+		}
+	}
+	return raw
+}
+
+// ApplyStatus returns the current v2ray apply status.
+func (s *Service) ApplyStatus() ApplyStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cp := s.apply
+	cp.Files = append([]string(nil), s.apply.Files...)
+	cp.Removed = append([]string(nil), s.apply.Removed...)
+	return cp
+}
+
+// Health is the /healthz payload plus refresh info.
+type Health struct {
+	Status        string      `json:"status"`
+	LastRefreshAt time.Time   `json:"last_refresh_at"`
+	LastError     string      `json:"last_refresh_error,omitempty"`
+	StaleCount    int         `json:"stale_providers"`
+	AvailableSubs int         `json:"available_subscriptions"`
+	TotalSubs     int         `json:"total_subscriptions"`
+	V2Ray         ApplyStatus `json:"v2ray"`
+}
+
+// Health returns the current health snapshot.
+func (s *Service) Health() Health {
+	provs := s.Providers()
+	stale := 0
+	for i := range provs {
+		if provs[i].Stale {
+			stale++
+		}
+	}
+	s.mu.RLock()
+	h := Health{
+		LastRefreshAt: s.lastRefresh,
+		LastError:     s.lastRefreshErr,
+		StaleCount:    stale,
+		TotalSubs:     len(s.subOrder),
+	}
+	for _, st := range s.subs {
+		if st.Available {
+			h.AvailableSubs++
+		}
+	}
+	s.mu.RUnlock()
+	h.V2Ray = s.ApplyStatus()
+	h.Status = "ok"
+	if stale > 0 || h.LastError != "" {
+		h.Status = "degraded"
+	}
+	return h
+}
