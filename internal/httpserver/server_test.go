@@ -258,7 +258,7 @@ func TestWebUIIndexAndAssets(t *testing.T) {
 	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("GET / Content-Type = %q, want text/html", ct)
 	}
-	for _, want := range []string{"v2sub 订阅面板", "/style.css", "/app.js", "订阅列表", "全部订阅"} {
+	for _, want := range []string{"v2sub 订阅面板", "/style.css", "/app.js", "订阅", "查看全部", "状态"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index.html 缺少 %q", want)
 		}

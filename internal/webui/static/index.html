@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>v2sub 订阅面板</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
@@ -10,68 +10,55 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <h1>v2sub 订阅面板</h1>
-      <p class="sub">动态端口映射 · 上游 API → v2ray 订阅</p>
+      <h1>v2sub</h1>
+      <span id="health-pill" class="pill">…</span>
     </div>
     <div class="controls">
-      <span id="health-pill" class="pill">加载中…</span>
-      <button id="btn-refresh" class="btn primary" type="button">立即刷新</button>
+      <button id="btn-refresh" class="icon-btn lg" type="button" title="立即刷新" aria-label="立即刷新">⟳</button>
+      <button id="btn-settings" class="icon-btn lg" type="button" title="令牌与设置" aria-label="令牌与设置" aria-expanded="false">⚙</button>
     </div>
   </header>
 
   <main>
     <div id="banner" class="banner" hidden></div>
 
-    <section class="card token-card" aria-label="访问令牌">
-      <label for="token-input">访问令牌（token，可选）</label>
+    <section id="settings-card" class="card settings-card" hidden aria-label="访问令牌">
+      <label for="token-input">访问令牌（可选）</label>
       <div class="token-row">
-        <input id="token-input" type="password" placeholder="服务端配置了 token 时填写（回车或离开输入框即保存）" autocomplete="off" spellcheck="false">
-        <button id="btn-clear-token" class="link-btn" type="button" hidden>清除令牌</button>
+        <input id="token-input" type="password" placeholder="回车或离开即保存" autocomplete="off" spellcheck="false">
+        <button id="btn-clear-token" class="link-btn" type="button" hidden>清除</button>
       </div>
       <p id="token-hint" class="hint"></p>
       <div class="token-row secondary">
         <button id="btn-rotate-uuid" class="icon-btn" type="button" title="重置全部订阅 UUID（旧地址立即失效）" aria-label="重置全部订阅 UUID">↻</button>
-        <span class="muted small">点 ↻ 重置全部 UUID；重置后旧订阅地址和二维码失效，需重新导入客户端</span>
+        <span class="muted small">点 ↻ 重置全部 UUID；旧地址与二维码会失效</span>
       </div>
     </section>
 
     <section id="stats" class="stats" aria-label="概况"></section>
 
-    <section class="card">
-      <div class="card-head">
-        <h2>订阅列表</h2>
-        <span class="muted small">单个订阅：<code>GET /sub/&lt;name&gt;</code></span>
+    <div id="subs-toolbar" class="subs-toolbar">
+      <h2>订阅</h2>
+      <div class="actions">
+        <button class="btn" type="button" data-action="view-all" id="btn-view-all">查看全部</button>
+        <button class="btn" type="button" data-action="copy-all-url">复制全部地址</button>
       </div>
+    </div>
+    <div id="all-view" class="card" hidden></div>
+
+    <section class="card">
       <div id="subs"></div>
     </section>
 
-    <section class="card">
-      <div class="card-head">
-        <h2>全部订阅</h2>
-        <span class="muted small">合并所有可用订阅：<code>GET /sub/all</code></span>
-      </div>
-      <div class="actions">
-        <button class="btn" type="button" data-action="view-all" id="btn-view-all">查看全部</button>
-        <button class="btn" type="button" data-action="copy-all-url">复制全部订阅地址</button>
-      </div>
-      <div id="all-view" hidden></div>
-    </section>
-
     <section class="card" id="automatch-card" hidden>
-      <div class="card-head">
-        <h2>自动匹配（STUN → v2ray）</h2>
-        <span class="muted small">按 targetPort 匹配本机 v2ray/xray 监听端口；失配项保留标记，需手动移除</span>
-      </div>
+      <h2>自动匹配</h2>
       <div id="automatch"></div>
     </section>
 
-    <section class="card">
-      <h2>上游 Provider 状态</h2>
+    <section class="card" id="status-card">
+      <h2>状态</h2>
       <div id="providers"></div>
-    </section>
-
-    <section class="card">
-      <h2>v2ray 配置输出状态</h2>
+      <div class="status-divider"></div>
       <div id="v2ray"></div>
     </section>
   </main>

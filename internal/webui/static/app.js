@@ -29,6 +29,13 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
+  function tdCell(label, text, cls) {
+    var td = el("td", cls || "");
+    td.setAttribute("data-label", label);
+    if (text !== undefined && text !== null) td.textContent = String(text);
+    return td;
+  }
+
   function fmtTime(iso) {
     if (!iso) return "—";
     var d = new Date(iso);
@@ -182,19 +189,19 @@
       c.appendChild(el("div", "value" + (cls ? " " + cls : ""), value));
       box.appendChild(c);
     };
-    add("订阅总数", subs.length);
-    add("当前可用", avail);
-    add("当前不可用", unavail);
-    add("最近刷新", fmtTime(h.last_refresh_at), "small-value");
+    add("", subs.length + " 个订阅");
+    add("", avail + " 可用");
+    if (unavail) add("", unavail + " 不可用");
+    add("", "刷新 " + fmtTime(h.last_refresh_at));
 
     var pill = $("health-pill");
     pill.className = "pill";
     if (!state.health) {
       pill.classList.add("err");
-      pill.textContent = "服务不可达";
+      pill.textContent = "不可达";
     } else if (h.status === "ok") {
       pill.classList.add("ok");
-      pill.textContent = "运行正常";
+      pill.textContent = "正常";
     } else {
       pill.classList.add("warn");
       pill.textContent = h.status === "starting" ? "启动中" : "降级";
@@ -202,13 +209,6 @@
   }
 
   /* ---------- 渲染：订阅列表 ---------- */
-
-  function subStatusPill(s) {
-    if (s.available && s.stale) return el("span", "pill warn", "可用（上游陈旧）");
-    if (s.available) return el("span", "pill ok", "可用");
-    if (s.stale) return el("span", "pill warn", "不可用（陈旧）");
-    return el("span", "pill err", "不可用");
-  }
 
   function renderSubs() {
     var box = $("subs");
@@ -224,60 +224,45 @@
     box.appendChild(list);
   }
 
+  function iconBtn(glyph, action, name, title, disabled) {
+    var b = el("button", "icon-btn", glyph);
+    b.type = "button";
+    b.dataset.action = action;
+    if (name !== undefined) b.dataset.name = name;
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    if (disabled) { b.disabled = true; b.title = "当前不可用"; }
+    return b;
+  }
+
   function subRow(s) {
     var row = el("div", "sub-row" + (s.available ? "" : " unavailable"));
     row.dataset.name = s.name;
 
-    var head = el("div", "sub-head");
-    var title = el("div", "sub-title");
-    title.appendChild(el("strong", "", s.name));
-    title.appendChild(subStatusPill(s));
-    head.appendChild(title);
-    head.appendChild(el("span", "muted small", "v" + s.version));
-    row.appendChild(head);
+    // 一行主信息：状态点 + 名称/摘要 + 操作图标
+    var main = el("div", "sub-main");
+    main.appendChild(el("span", "sub-dot"));
+    var info = el("div", "sub-info");
+    info.appendChild(el("div", "sub-name", s.name));
+    var sub = s.available
+      ? (s.port ? "端口 " + s.port : "") + (s.ip ? " · " + s.ip : "") + " · v" + s.version
+      : "不可用 · v" + s.version;
+    if (s.available && s.stale) sub += " · 上游陈旧";
+    info.appendChild(el("div", "sub-sub", sub));
+    main.appendChild(info);
 
-    var meta = el("div", "sub-meta");
-    var item = function (k, v) {
-      var span = el("span");
-      span.appendChild(document.createTextNode(k + "："));
-      span.appendChild(el("b", "", v));
-      meta.appendChild(span);
-    };
-    item("端口", s.available && s.port ? String(s.port) : "—");
-    item("Provider", s.provider || "—");
-    item("格式", s.format || "base64");
-    item("更新于", fmtTime(s.updated_at));
-    row.appendChild(meta);
+    var ops = el("div", "sub-ops");
+    ops.appendChild(iconBtn("👁", "view", s.name, "查看订阅内容", !s.available));
+    ops.appendChild(iconBtn("⧉", "copy-url", s.name, "复制订阅地址", !s.available));
+    ops.appendChild(iconBtn("↻", "rotate-uuid", s.name, "重置「" + s.name + "」的 UUID"));
+    main.appendChild(ops);
+    row.appendChild(main);
 
-    if (s.error) row.appendChild(el("div", "error-line", "原因：" + s.error));
-    if (s.warning) row.appendChild(el("div", "warn-line", "提示：" + s.warning));
-
-    var acts = el("div", "sub-actions");
-    acts.appendChild(btn("查看", "view", s.name, !s.available));
-    acts.appendChild(btn("复制订阅地址", "copy-url", s.name, !s.available));
-    var rot = el("button", "icon-btn", "↻");
-    rot.type = "button";
-    rot.dataset.action = "rotate-uuid";
-    rot.dataset.name = s.name;
-    rot.title = "重置「" + s.name + "」的 UUID（其他订阅不受影响）";
-    rot.setAttribute("aria-label", "重置 " + s.name + " 的 UUID");
-    acts.appendChild(rot);
-    row.appendChild(acts);
+    if (s.error) row.appendChild(el("div", "error-line", s.error));
+    if (s.warning) row.appendChild(el("div", "warn-line", s.warning));
 
     row.appendChild(el("div", "sub-panel")).hidden = true;
     return row;
-  }
-
-  function btn(label, action, name, disabled) {
-    var b = el("button", "btn small", label);
-    b.type = "button";
-    b.dataset.action = action;
-    if (name !== undefined) b.dataset.name = name;
-    if (disabled) {
-      b.disabled = true;
-      b.title = "当前不可用，无法获取订阅内容";
-    }
-    return b;
   }
 
   /* ---------- 订阅内容抓取与展示 ---------- */
@@ -487,19 +472,19 @@
     var tbody = el("tbody");
     state.providers.forEach(function (p) {
       var tr = el("tr");
-      tr.appendChild(el("td", "", p.name));
+      tr.appendChild(tdCell("Provider", p.name));
       var pill;
       if (p.auth_error) pill = el("span", "pill err", "鉴权失败");
       else if (!p.has_data) pill = el("span", "pill err", "无数据");
       else if (p.stale) pill = el("span", "pill warn", "陈旧");
       else pill = el("span", "pill ok", "正常");
-      var td1 = el("td"); td1.appendChild(pill); tr.appendChild(td1);
-      tr.appendChild(el("td", "break", p.url || "—"));
-      tr.appendChild(el("td", "", fmtTime(p.fetched_at)));
-      tr.appendChild(el("td", "", fmtTime(p.last_attempt_at)));
-      tr.appendChild(el("td", "", p.last_status_code || "—"));
-      tr.appendChild(el("td", "break", p.last_error || "—"));
-      tr.appendChild(el("td", "", fmtTime(p.next_refresh_at)));
+      var td1 = tdCell("状态"); td1.appendChild(pill); tr.appendChild(td1);
+      tr.appendChild(tdCell("上游地址", p.url || "—", "break"));
+      tr.appendChild(tdCell("最近拉取", fmtTime(p.fetched_at)));
+      tr.appendChild(tdCell("最近尝试", fmtTime(p.last_attempt_at)));
+      tr.appendChild(tdCell("HTTP", p.last_status_code || "—"));
+      tr.appendChild(tdCell("最近错误", p.last_error || "—", "break"));
+      tr.appendChild(tdCell("下次刷新", fmtTime(p.next_refresh_at)));
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -551,16 +536,16 @@
     var tbody = el("tbody");
     pairs.forEach(function (p) {
       var tr = el("tr");
-      tr.appendChild(el("td", "", p.rule_name || "—"));
+      tr.appendChild(tdCell("规则", p.rule_name || "—"));
       var status = p.removed ? el("span", "pill", "已移除")
         : p.matched ? el("span", "pill ok", "已匹配")
         : el("span", "pill warn", "失配");
-      var td1 = el("td"); td1.appendChild(status); tr.appendChild(td1);
-      tr.appendChild(el("td", "", p.inbound_tag || "—"));
-      tr.appendChild(el("td", "", p.target_port || "—"));
-      tr.appendChild(el("td", "", p.public_addr || "—"));
-      tr.appendChild(el("td", "break", p.reason || "—"));
-      var td2 = el("td");
+      var td1 = tdCell("状态"); td1.appendChild(status); tr.appendChild(td1);
+      tr.appendChild(tdCell("inbound", p.inbound_tag || "—"));
+      tr.appendChild(tdCell("targetPort", p.target_port || "—"));
+      tr.appendChild(tdCell("公网地址", p.public_addr || "—"));
+      tr.appendChild(tdCell("原因", p.reason || "—", "break"));
+      var td2 = tdCell("操作");
       if (!p.removed) {
         var rm = el("button", "link-btn", "移除");
         rm.type = "button";
@@ -674,6 +659,13 @@
       if (e.key === "Enter") { e.preventDefault(); saveToken(); }
     });
     $("btn-refresh").addEventListener("click", refreshNow);
+    $("btn-settings").addEventListener("click", function () {
+      var card = $("settings-card");
+      var open = card.hidden;
+      card.hidden = !open;
+      this.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) $("token-input").focus();
+    });
     $("btn-rotate-uuid").addEventListener("click", function () { rotateUUID(); });
     document.addEventListener("click", onClick);
 
