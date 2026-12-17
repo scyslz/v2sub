@@ -66,6 +66,7 @@ bash scripts/e2e.sh                     # 端到端联调：自动构建 + 本�
 | `discover_server_ports` | `false` | 自动发现 v2ray/xray 的 inbounds 端口作为服务端端口（按 tag == 订阅名匹配，优先级低于显式 `server_port`） |
 | `config_files` / `config_dirs` | 空 | 显式指定要扫描的代理配置文件/目录（目录内 `*.json`）；读 JSON（含 JSONC 注释），绝不启停代理进程 |
 | `discover_processes` | `false` | 为 `true` 时额外从运行中 v2ray/xray 进程的 `-config` 参数发现配置路径（扫 `/proc`） |
+| `auto_match` | `false` | 自动匹配模式：以 v2ray/xray inbounds 为源，按 `inbound.port == STUN 规则.targetPort` 命中即自动发布订阅（支持 vless-reality / shadowsocks）；失配项保留标记；面板可临时移除，若端口仍匹配下次刷新会自动加回 |
 | `providers[].name/url` | — | 上游名称（`[A-Za-z0-9._-]`）与地址（http/https，支持 `${ENV}`） |
 | `providers[].headers` | — | 请求头，值支持 `${ENV}`；默认加 `Accept: application/json` |
 | `providers[].timeout` | `10s` | 单次请求超时 |

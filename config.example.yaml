@@ -27,7 +27,7 @@ discover_processes: false
 
 # 自动匹配：Gately STUN 规则的 targetPort 命中本机 v2ray/xray 监听端口时,
 # 自动发布为订阅（从代理配置读取 reality/shadowsocks 等参数生成链接）。
-# 失配项会保留并标记,可在面板手动移除;移除后刷新不会自动加回。
+# 失配项会保留并标记,可在面板临时移除;若 targetPort 仍匹配,下次刷新会自动加回。
 auto_match: false
 
 providers:

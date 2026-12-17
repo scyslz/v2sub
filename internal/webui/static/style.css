@@ -137,6 +137,20 @@ main {
 .link-btn:hover { text-decoration: underline; }
 .link-btn[hidden] { display: none; }
 
+.icon-btn {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted);
+  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  line-height: 1;
+  font-size: 15px;
+  cursor: pointer;
+  padding: 0;
+}
+.icon-btn:hover { color: var(--accent); border-color: var(--accent); }
+
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .stat {
   background: var(--card);

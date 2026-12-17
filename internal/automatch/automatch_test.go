@@ -25,14 +25,14 @@ func TestReconcileAndRemove(t *testing.T) {
 	if p := ps.Pairs["openwrt-xray"]; p == nil || p.Matched || p.Reason == "" {
 		t.Errorf("drifted pair should be kept and marked: %+v", p)
 	}
-	// Manual removal persists.
+	// Manual removal is temporary: a still-matching port re-adds next refresh.
 	if !ps.Remove("openwrt-xray") {
 		t.Error("remove failed")
 	}
-	rules[0].TargetPort = 10443
+	rules[0].TargetPort = 10443 // port matches again
 	ps.Reconcile(rules, disc)
-	if p := ps.Pairs["openwrt-xray"]; !p.Removed || p.Matched {
-		t.Errorf("removed pair must not auto re-add: %+v", p)
+	if p := ps.Pairs["openwrt-xray"]; p == nil || !p.Matched {
+		t.Errorf("removed pair should be re-added while port matches: %+v", p)
 	}
 }
 

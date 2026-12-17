@@ -255,11 +255,12 @@
     var acts = el("div", "sub-actions");
     acts.appendChild(btn("查看", "view", s.name, !s.available));
     acts.appendChild(btn("复制订阅地址", "copy-url", s.name, !s.available));
-    var rot = el("button", "link-btn", "重置此 UUID");
+    var rot = el("button", "icon-btn", "↻");
     rot.type = "button";
     rot.dataset.action = "rotate-uuid";
     rot.dataset.name = s.name;
-    rot.title = "仅重置该订阅的 UUID，其他订阅链接不受影响";
+    rot.title = "重置「" + s.name + "」的 UUID（其他订阅不受影响）";
+    rot.setAttribute("aria-label", "重置 " + s.name + " 的 UUID");
     acts.appendChild(rot);
     row.appendChild(acts);
 
@@ -640,7 +641,7 @@
       return;
     }
     if (action === "remove-automatch") {
-      if (!window.confirm("移除「" + name + "」的自动匹配？之后刷新不会自动加回，需清空状态文件才会重新匹配。")) return;
+      if (!window.confirm("从列表移除「" + name + "」？如果 targetPort 仍然匹配，下次刷新会自动加回。")) return;
       apiFetch(adminPath("/v1/automatch/" + encodeURIComponent(name)), { method: "DELETE" }).then(function (r) {
         if (r.res.status === 401) { banner("需要访问令牌：移除操作受 token 保护。"); return; }
         if (!r.res.ok) { toast(errMessage(r, "移除失败"), true); return; }

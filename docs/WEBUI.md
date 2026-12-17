@@ -21,7 +21,7 @@ go run ./cmd/v2sub -config config.yaml
 | --- | --- | --- |
 | 顶栏 | 运行状态徽标（运行正常 / 降级 / 启动中 / 服务不可达）、「立即刷新」按钮 | `GET /healthz`、`POST /api/v1/refresh` |
 | 访问令牌 | 填写 token（回车或离开输入框即自动保存）/ 清除令牌（仅在已保存时显示）；保存在浏览器 `localStorage`，作为 `Authorization: Bearer` 发送 |
-| 重置订阅 UUID | 令牌卡片下方「重置订阅 UUID」重置全部（带确认）；每个订阅行内「重置此 UUID」只重置该订阅，其他订阅链接不受影响；重置后对应旧地址/二维码失效 | `POST /api/v1/uuid/rotate`、`POST /api/v1/uuid/rotate/<name>` |
+| 重置订阅 UUID | 令牌卡片下方 ↻ 图标按钮重置全部（带确认）；每个订阅行内 ↻ 图标按钮只重置该订阅，其他订阅链接不受影响；重置后对应旧地址/二维码失效 | `POST /api/v1/uuid/rotate`、`POST /api/v1/uuid/rotate/<name>` |
 | 概况 | 订阅总数、当前可用、当前不可用、最近刷新时间 | `GET /api/v1/subscriptions`、`GET /healthz` |
 | 订阅列表 | 名称、可用/陈旧状态、端口、Provider、格式、版本号、更新时间、不可用原因 `error`、提示 `warning` | `GET /api/v1/subscriptions` |
 | 单个订阅 | 仅两个操作：「查看」展开 Base64 订阅内容、节点链接列表、JSON（各段点标题旁的「复制」即可复制，节点链接点击即复制）；「复制订阅地址」直接复制可导入客户端的地址 | `GET /sub/<name>`、`GET /sub/<name>?format=json` |

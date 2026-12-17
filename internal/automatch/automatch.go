@@ -40,65 +40,69 @@ func NewPairSet() *PairSet { return &PairSet{Pairs: map[string]*Pair{}} }
 // ByPort indexes discovered inbound tags by their listen port.
 type ByPort map[int]string
 
-// Reconcile updates the pair set from the current rules and discovered ports.
-// New matches are added automatically. Existing pairs that no longer match are
-// kept but marked Matched=false with a reason; they are never auto-removed.
-// Manually removed pairs stay removed.
+// Reconcile pairs from the local proxy side: for every discovered inbound
+// port, find STUN rules whose targetPort equals it. A match is published
+// automatically. Existing pairs that no longer match are kept but marked
+// Matched=false with a reason (never auto-deleted). A pair the operator
+// removed is gone from the set, so a still-matching port re-adds it on the
+// next refresh.
 func (ps *PairSet) Reconcile(rules []Rule, discovered ByPort) {
 	if ps.Pairs == nil {
 		ps.Pairs = map[string]*Pair{}
 	}
-	seen := map[string]bool{}
+	// Index rules by their targetPort for inbound-driven lookup.
+	byTarget := map[int][]Rule{}
 	for _, r := range rules {
-		seen[r.Name] = true
-		tag, ok := discovered[r.TargetPort]
-		matched := r.Enable && ok && r.Status == "ok" && r.PublicPort > 0
-		if matched {
-			p := ps.Pairs[r.Name]
-			if p != nil && p.Removed {
-				continue // operator removed it; do not auto re-add
+		byTarget[r.TargetPort] = append(byTarget[r.TargetPort], r)
+	}
+	matchedNames := map[string]bool{}
+	// Drive from discovered inbounds (config.json → STUN).
+	for port, tag := range discovered {
+		for _, r := range byTarget[port] {
+			if !r.Enable || r.Status != "ok" || r.PublicPort <= 0 {
+				if p := ps.Pairs[r.Name]; p != nil {
+					p.Matched = false
+					switch {
+					case !r.Enable:
+						p.Reason = "STUN 规则已停用"
+					case r.Status != "ok":
+						p.Reason = "STUN 状态非 ok"
+					default:
+						p.Reason = "公网映射不可用"
+					}
+				}
+				continue
 			}
+			p := ps.Pairs[r.Name]
 			if p == nil {
 				p = &Pair{RuleName: r.Name}
 				ps.Pairs[r.Name] = p
 			}
 			p.RuleKey = r.Key
 			p.InboundTag = tag
-			p.TargetPort = r.TargetPort
+			p.TargetPort = port
 			p.PublicAddr = joinAddr(r.PublicIP, r.PublicPort)
 			p.Matched = true
 			p.Reason = ""
-			continue
-		}
-		// Not currently usable: keep the last known pair but mark drift.
-		if p := ps.Pairs[r.Name]; p != nil && !p.Removed {
-			p.Matched = false
-			switch {
-			case !r.Enable:
-				p.Reason = "STUN 规则已停用"
-			case !ok:
-				p.Reason = "targetPort 无匹配的 v2ray/xray 监听端口"
-			case r.Status != "ok":
-				p.Reason = "STUN 状态非 ok"
-			default:
-				p.Reason = "公网映射不可用"
-			}
+			p.Removed = false
+			matchedNames[r.Name] = true
 		}
 	}
-	// Rules that disappeared entirely: mark their pairs stale, keep them.
+	// Previously matched pairs whose inbound/rule disappeared: keep and mark.
 	for name, p := range ps.Pairs {
-		if !seen[name] && !p.Removed && p.Matched {
-			p.Matched = false
-			p.Reason = "Gately 规则已不存在"
+		if matchedNames[name] || !p.Matched {
+			continue
 		}
+		p.Matched = false
+		p.Reason = "inbound 端口或 STUN 规则已不存在"
 	}
 }
 
-// Remove marks a pair as manually removed (kept for audit).
+// Remove deletes a pair from our side. If the port still matches, the next
+// refresh re-adds it automatically.
 func (ps *PairSet) Remove(name string) bool {
-	if p, ok := ps.Pairs[name]; ok {
-		p.Removed = true
-		p.Matched = false
+	if _, ok := ps.Pairs[name]; ok {
+		delete(ps.Pairs, name)
 		return true
 	}
 	return false
