@@ -9,13 +9,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"rsc.io/qr"
 
-	"v2sub/internal/config"
 	"v2sub/internal/service"
 	"v2sub/internal/sharelink"
 	"v2sub/internal/webui"
@@ -157,8 +157,10 @@ func (s *Server) unauthorized(w http.ResponseWriter) {
 
 // --- subscriptions ---
 
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
 func validName(name string) bool {
-	return config.NamePattern.MatchString(name)
+	return nameRe.MatchString(name)
 }
 
 func isValidFormat(f string) bool {
@@ -177,7 +179,7 @@ func (s *Server) requestedFormat(r *http.Request, subFormat string) (string, err
 	if subFormat != "" {
 		return subFormat, nil
 	}
-	return s.svc.Config().Format, nil
+	return "base64", nil
 }
 
 func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
@@ -391,9 +393,6 @@ func subMeta(st service.SubState) map[string]any {
 	}
 	if st.ErrorKind != "" {
 		m["error_kind"] = st.ErrorKind
-	}
-	if st.Warning != "" {
-		m["warning"] = st.Warning
 	}
 	return m
 }

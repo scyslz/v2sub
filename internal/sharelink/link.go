@@ -11,8 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	"v2sub/internal/config"
 )
 
 // Node is a rendered client endpoint for one subscription.
@@ -35,62 +33,6 @@ type Node struct {
 	PublicKey string `json:"public_key,omitempty"` // reality publicKey
 	ShortID   string `json:"short_id,omitempty"`   // reality shortId
 	URI       string `json:"link"`
-}
-
-// expand replaces {PORT}, {NAME}, {IP}, {KEY} in s.
-func expand(s string, port int, name, ip, key string) string {
-	r := strings.NewReplacer(
-		"{PORT}", strconv.Itoa(port),
-		"{NAME}", name,
-		"{IP}", ip,
-		"{KEY}", key,
-	)
-	return r.Replace(s)
-}
-
-// ExpandTemplate expands placeholders in an arbitrary string.
-func ExpandTemplate(s string, port int, name, ip, key string) string {
-	return expand(s, port, name, ip, key)
-}
-
-// Render builds a Node from the client config with placeholders expanded.
-func Render(c config.Client, name string, port int, ip, key string) (Node, error) {
-	if port < 1 || port > 65535 {
-		return Node{}, fmt.Errorf("端口 %d 超出范围 1-65535", port)
-	}
-	host := strings.TrimSpace(expand(c.Host, port, name, ip, key))
-	if host == "" {
-		return Node{}, fmt.Errorf("订阅 %q 的 client.host 渲染为空", name)
-	}
-	remark := expand(c.Remark, port, name, ip, key)
-	if strings.TrimSpace(remark) == "" {
-		remark = fmt.Sprintf("%s-%d", name, port)
-	}
-	n := Node{
-		Name:     name,
-		Protocol: c.Protocol,
-		Host:     host,
-		Port:     port,
-		UUID:     strings.TrimSpace(expand(c.UUID, port, name, ip, key)),
-		AlterID:  c.AlterID,
-		Network:  strings.TrimSpace(expand(c.Network, port, name, ip, key)),
-		TLS:      c.TLS,
-		Path:     expand(c.Path, port, name, ip, key),
-		SNI:      strings.TrimSpace(expand(c.SNI, port, name, ip, key)),
-		Remark:   remark,
-		Flow:     strings.TrimSpace(expand(c.Flow, port, name, ip, key)),
-		Security: strings.TrimSpace(expand(c.Security, port, name, ip, key)),
-		Password: strings.TrimSpace(expand(c.Password, port, name, ip, key)),
-	}
-	if n.Network == "" {
-		n.Network = "tcp"
-	}
-	uri, err := n.Link()
-	if err != nil {
-		return Node{}, err
-	}
-	n.URI = uri
-	return n, nil
 }
 
 // FromInbound renders a Node from a discovered server inbound. host is the

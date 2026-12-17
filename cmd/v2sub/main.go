@@ -46,10 +46,7 @@ func run() error {
 		if _, err := v2ray.LoadTemplate(cfg.V2Ray.TemplateFile); err != nil {
 			return err
 		}
-		if _, err := v2ray.NewWriter(v2ray.WriteOptions{
-			OutputDir: cfg.OutputDir,
-			Apply:     "write_only",
-		}); err != nil {
+		if _, err := v2ray.NewWriter(v2ray.WriteOptions{OutputDir: cfg.OutputDir}); err != nil {
 			return err
 		}
 		fmt.Println("配置与模板校验通过")
@@ -80,8 +77,7 @@ func run() error {
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("v2sub 已启动", "listen", cfg.Listen, "refresh_interval", cfg.RefreshInterval.Duration.String(),
-			"subscriptions", len(cfg.Subscriptions), "mode", cfg.V2Ray.Mode)
+		log.Info("v2sub 已启动", "listen", cfg.Listen, "refresh_interval", cfg.RefreshInterval.Duration.String())
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
