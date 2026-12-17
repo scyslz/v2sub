@@ -618,6 +618,8 @@ func (s *Service) syncAutoSubscriptions(now time.Time) {
 	if !s.autoEnabled || s.autoPairs == nil {
 		return
 	}
+	// In auto-match mode the server config is built from matched inbounds.
+	var autoMappings []v2ray.Mapping
 	// Find a provider with Gately data for the rule snapshot.
 	var rawRules json.RawMessage
 	for _, name := range s.provOrder {
@@ -685,7 +687,9 @@ func (s *Service) syncAutoSubscriptions(now time.Time) {
 		st.Node = &node
 		st.Link = node.URI
 		st.Provider = "auto"
+		autoMappings = append(autoMappings, v2ray.Mapping{Name: name, Port: in.Port, IP: host, Key: p.RuleKey})
 	}
+	s.pendingMappings = autoMappings
 
 	// Version/content hash for auto subscriptions.
 	for name := range s.autoPairs.Pairs {
@@ -714,6 +718,20 @@ func (s *Service) evaluateLocked(now time.Time) {
 		subCfg[sc.Name] = sc
 	}
 	var mappings []v2ray.Mapping
+	// In auto-match mode only matched pairs are published; configured
+	// subscriptions are ignored (they exist only to satisfy config validation).
+	if s.autoEnabled {
+		for name, st := range s.subs {
+			if _, auto := s.autoPairs.Pairs[name]; !auto {
+				st.Available = false
+				st.Link = ""
+				st.Node = nil
+				st.Error = "auto_match 模式下忽略此手工订阅"
+				st.ErrorKind = ErrKindUnavailable
+			}
+		}
+		return // pendingMappings already set by syncAutoSubscriptions
+	}
 	for _, name := range s.subOrder {
 		if s.autoPairs != nil {
 			if _, auto := s.autoPairs.Pairs[name]; auto {

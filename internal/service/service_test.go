@@ -707,6 +707,24 @@ v2ray:
 	if !ok || !rv.Available || rv.Port != 17974 || rv.Node == nil || rv.Node.PublicKey != "pk" {
 		t.Fatalf("vless-reality auto sub: %+v", rv)
 	}
+	// configured placeholder must not be published
+	if st, ok := svc.Subscription("unused"); ok && st.Available {
+		t.Errorf("manual subscription should be ignored in auto mode: %+v", st)
+	}
+	// generated server config uses discovered ports
+	raw, _ := os.ReadFile(filepath.Join(dir, "out", "combined.json"))
+	var doc struct {
+		Inbounds []struct {
+			Port int    `json:"port"`
+			Tag  string `json:"tag"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Inbounds) != 2 || doc.Inbounds[0].Port != 10443 || doc.Inbounds[1].Port != 10445 {
+		t.Errorf("auto server config ports: %+v", doc.Inbounds)
+	}
 	ss, ok := svc.Subscription("openwrt-xray-ss")
 	if !ok || !ss.Available || ss.Node == nil || ss.Node.Protocol != "shadowsocks" {
 		t.Fatalf("shadowsocks auto sub: %+v", ss)
