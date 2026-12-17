@@ -387,6 +387,19 @@
     return wrap;
   }
 
+  function detailsBlock(title, text) {
+    var d = el("details", "detail-fold");
+    var sum = el("summary", "", title);
+    d.appendChild(sum);
+    d.appendChild(el("pre", "code", text));
+    var cp = el("button", "link-btn", "复制");
+    cp.type = "button";
+    cp.style.marginTop = "6px";
+    cp.addEventListener("click", function () { copyText(text, "已复制"); });
+    d.appendChild(cp);
+    return d;
+  }
+
   function renderSubContent(row, name) {
     var pane = row.querySelector(".sub-panel");
     pane = panel(pane);
@@ -398,14 +411,17 @@
       var text = results[0];
       var json = results[1];
       clear(pane);
-      pane.appendChild(block("导入二维码", qrImage(subURL(name, "base64")), false));
-      pane.appendChild(block("Base64 订阅内容（GET /sub/" + name + "）", text, true));
-      if (json && Array.isArray(json.link)) {
-        pane.appendChild(block("节点链接", linkList(json.link), false));
-      } else if (json && json.link) {
-        pane.appendChild(block("节点链接", linkList([json.link]), false));
+      // 订阅地址 + 二维码
+      pane.appendChild(block("订阅地址", linkList([subURL(name, "base64")]), false));
+      pane.appendChild(block("二维码", qrImage(subURL(name, "base64")), false));
+      // 节点链接（客户端实际导入的协议链接），放在显眼位置
+      var links = json && Array.isArray(json.link) ? json.link : (json && json.link ? [json.link] : []);
+      if (links.length) {
+        pane.appendChild(block("节点链接（点击复制）", linkList(links), false));
       }
-      pane.appendChild(block("JSON（?format=json）", JSON.stringify(json, null, 2), true));
+      // 详细数据折叠，减少视觉噪音
+      pane.appendChild(detailsBlock("Base64 订阅内容", text));
+      pane.appendChild(detailsBlock("JSON 详情", JSON.stringify(json, null, 2)));
     }).catch(function (err) {
       clear(pane);
       pane.appendChild(el("div", "error-line", err.message || "获取订阅失败"));
