@@ -199,17 +199,19 @@ func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
 		s.providers[pc.Name] = provider.New(pc)
 		s.provOrder = append(s.provOrder, pc.Name)
 	}
-	for _, sc := range cfg.Subscriptions {
-		format := sc.Format
-		if format == "" {
-			format = cfg.Format
+	if !cfg.AutoMatch {
+		for _, sc := range cfg.Subscriptions {
+			format := sc.Format
+			if format == "" {
+				format = cfg.Format
+			}
+			s.subs[sc.Name] = &SubState{
+				Name:     sc.Name,
+				Provider: sc.Provider,
+				Format:   format,
+			}
+			s.subOrder = append(s.subOrder, sc.Name)
 		}
-		s.subs[sc.Name] = &SubState{
-			Name:     sc.Name,
-			Provider: sc.Provider,
-			Format:   format,
-		}
-		s.subOrder = append(s.subOrder, sc.Name)
 	}
 	s.apply = ApplyStatus{Mode: cfg.V2Ray.Mode, OutputDir: cfg.OutputDir, UpToDate: true}
 	s.autoEnabled = cfg.AutoMatch
@@ -718,19 +720,10 @@ func (s *Service) evaluateLocked(now time.Time) {
 		subCfg[sc.Name] = sc
 	}
 	var mappings []v2ray.Mapping
-	// In auto-match mode only matched pairs are published; configured
-	// subscriptions are ignored (they exist only to satisfy config validation).
+	// In auto-match mode configured subscriptions are never materialised;
+	// pendingMappings was already set by syncAutoSubscriptions.
 	if s.autoEnabled {
-		for name, st := range s.subs {
-			if _, auto := s.autoPairs.Pairs[name]; !auto {
-				st.Available = false
-				st.Link = ""
-				st.Node = nil
-				st.Error = "auto_match 模式下忽略此手工订阅"
-				st.ErrorKind = ErrKindUnavailable
-			}
-		}
-		return // pendingMappings already set by syncAutoSubscriptions
+		return
 	}
 	for _, name := range s.subOrder {
 		if s.autoPairs != nil {

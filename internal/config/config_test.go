@@ -107,6 +107,23 @@ func TestRoutePrefixes(t *testing.T) {
 	}
 }
 
+func TestAutoMatchAllowsNoSubscriptions(t *testing.T) {
+	t.Setenv("TEST_SUB_TOKEN", "sub-secret")
+	t.Setenv("TEST_GATELY_TOKEN", "gtl_abc")
+	y := sampleYAML
+	// strip the subscriptions block
+	start := strings.Index(y, "subscriptions:")
+	end := strings.Index(y, "v2ray:")
+	y = y[:start] + y[end:]
+	y = strings.Replace(y, "refresh_interval: \"1m\"", "refresh_interval: \"1m\"\nauto_match: true", 1)
+	if _, err := Parse([]byte(y)); err != nil {
+		t.Fatalf("auto_match should allow zero subscriptions: %v", err)
+	}
+	if _, err := Parse([]byte(strings.Replace(y, "auto_match: true", "auto_match: false", 1))); err == nil {
+		t.Fatal("non-auto mode requires at least one subscription")
+	}
+}
+
 func TestParseMissingEnvFails(t *testing.T) {
 	os.Unsetenv("TEST_SUB_TOKEN")
 	os.Unsetenv("TEST_GATELY_TOKEN")

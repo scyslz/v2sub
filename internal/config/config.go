@@ -288,8 +288,8 @@ func (c *Config) ApplyDefaultsAndValidate() error {
 		}
 	}
 
-	if len(c.Subscriptions) == 0 {
-		return fmt.Errorf("至少需要配置一个 subscription")
+	if len(c.Subscriptions) == 0 && !c.AutoMatch {
+		return fmt.Errorf("至少需要配置一个 subscription（auto_match 模式可省略）")
 	}
 	subNames := map[string]bool{}
 	for i := range c.Subscriptions {
