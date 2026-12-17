@@ -6,6 +6,8 @@
 package discover
 
 import (
+	"crypto/ecdh"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -207,7 +209,9 @@ type rawStream struct {
 	} `json:"tlsSettings"`
 	Reality struct {
 		PublicKey   string   `json:"publicKey"`
+		PrivateKey  string   `json:"privateKey"`
 		ShortID     string   `json:"shortId"`
+		ShortIDs    []string `json:"shortIds"`
 		ServerNames []string `json:"serverNames"`
 	} `json:"realitySettings"`
 }
@@ -252,12 +256,32 @@ func readConfig(path string) ([]Inbound, error) {
 		in.SNI = st.TLSSettings.SNI
 		in.PublicKey = st.Reality.PublicKey
 		in.ShortID = st.Reality.ShortID
+		if in.ShortID == "" && len(st.Reality.ShortIDs) > 0 {
+			in.ShortID = st.Reality.ShortIDs[0]
+		}
+		if in.PublicKey == "" && st.Reality.PrivateKey != "" {
+			in.PublicKey = publicKeyFromPrivate(st.Reality.PrivateKey)
+		}
 		if in.SNI == "" && len(st.Reality.ServerNames) > 0 {
 			in.SNI = st.Reality.ServerNames[0]
 		}
 		out = append(out, in)
 	}
 	return out, nil
+}
+
+// publicKeyFromPrivate derives the X25519 public key from a reality private
+// key (base64url), matching `xray x25519 -i`.
+func publicKeyFromPrivate(private string) string {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(private))
+	if err != nil {
+		return ""
+	}
+	priv, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
 }
 
 // stripJSONComments removes // and /* */ comments while respecting quoted

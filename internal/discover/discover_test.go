@@ -37,6 +37,22 @@ func TestScanFilesDirsAndComments(t *testing.T) {
 	}
 }
 
+func TestRealityPublicKeyDerivation(t *testing.T) {
+	dir := t.TempDir()
+	cfg := `{"inbounds":[{"tag":"rv","port":443,"protocol":"vless","streamSettings":{"security":"reality","realitySettings":{"privateKey":"2OsrdHNt_hA8OtzRJ4eyWKMk5SHHT5Wky-IVSvbR2kM","shortIds":[""],"serverNames":["www.microsoft.com"]}}}]}`
+	if err := os.WriteFile(filepath.Join(dir, "c.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := Scan(Options{Files: []string{filepath.Join(dir, "c.json")}})
+	in := res.ByPort[443]
+	if in.PublicKey != "y3dfNeeXgs_qSqxuC-JyuDSkLyi4T8-kJ4jqf1vw5Bk" {
+		t.Errorf("derived publicKey: %q", in.PublicKey)
+	}
+	if in.SNI != "www.microsoft.com" {
+		t.Errorf("sni: %q", in.SNI)
+	}
+}
+
 func TestScanProcessDiscovery(t *testing.T) {
 	root := t.TempDir()
 	cfg := filepath.Join(root, "xray.json")
