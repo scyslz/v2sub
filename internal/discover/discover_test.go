@@ -11,8 +11,8 @@ func TestScanFilesDirsAndComments(t *testing.T) {
 	cfg := `{
 		// v2ray JSONC comment
 		"inbounds": [
-			{"tag": "nas", "port": 50443},
-			{"tag": "web", "port": "50444"}
+			{"tag": "nas", "port": 50443, "protocol": "vless", "settings": {"clients":[{"id":"u1"}]}, "streamSettings": {"security":"reality","realitySettings":{"publicKey":"pk","shortId":"sid","serverNames":["sni.example"]}}},
+			{"tag": "web", "port": "50444", "protocol": "shadowsocks", "settings": {"password":"pw","method":"chacha20-ietf-poly1305"}}
 		]
 	}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfg), 0o600); err != nil {
@@ -23,8 +23,14 @@ func TestScanFilesDirsAndComments(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := Scan(Options{Files: []string{single}, Dirs: []string{dir}})
-	if res.ByTag["nas"] != 50443 || res.ByTag["web"] != 50444 || res.ByTag["single"] != 50500 {
-		t.Errorf("by tag: %v", res.ByTag)
+	if res.ByPort[50443].Tag != "nas" || res.ByPort[50444].Tag != "web" || res.ByPort[50500].Tag != "single" {
+		t.Errorf("by port: %v", res.ByPort)
+	}
+	if res.ByPort[50443].PublicKey != "pk" || res.ByPort[50443].ShortID != "sid" || res.ByPort[50443].SNI != "sni.example" {
+		t.Errorf("reality params: %+v", res.ByPort[50443])
+	}
+	if res.ByPort[50444].Password != "pw" || res.ByPort[50444].Method != "chacha20-ietf-poly1305" {
+		t.Errorf("shadowsocks params: %+v", res.ByPort[50444])
 	}
 	if len(res.Files) != 2 {
 		t.Errorf("files: %v", res.Files)
@@ -33,7 +39,6 @@ func TestScanFilesDirsAndComments(t *testing.T) {
 
 func TestScanProcessDiscovery(t *testing.T) {
 	root := t.TempDir()
-	// fake /proc/<pid>/cmdline for a running xray with -config
 	cfg := filepath.Join(root, "xray.json")
 	if err := os.WriteFile(cfg, []byte(`{"inbounds":[{"tag":"proc-tag","port":60001}]}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -42,7 +47,7 @@ func TestScanProcessDiscovery(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(procs, "123"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmdline := "/usr/bin/xray\x00-config\x00" + cfg + "\x00"
+	cmdline := "/usr/bin/xray\x00-c\x00" + cfg + "\x00"
 	if err := os.WriteFile(filepath.Join(procs, "123", "cmdline"), []byte(cmdline), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -51,11 +56,11 @@ func TestScanProcessDiscovery(t *testing.T) {
 	defer func() { ProcRoot = old }()
 
 	res := Scan(Options{Processes: true})
-	if res.ByTag["proc-tag"] != 60001 {
+	if res.ByPort[60001].Tag != "proc-tag" {
 		t.Errorf("process discovery: %v", res)
 	}
 	res2 := Scan(Options{})
-	if len(res2.ByTag) != 0 {
+	if len(res2.Inbounds) != 0 {
 		t.Errorf("process discovery should be off by default: %v", res2)
 	}
 }

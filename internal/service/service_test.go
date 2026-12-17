@@ -647,3 +647,87 @@ v2ray:
 		t.Errorf("server port should come from discovered config (50999): %+v", doc.Inbounds)
 	}
 }
+
+func TestAutoMatchByTargetPort(t *testing.T) {
+	dir := t.TempDir()
+	tmplPath := filepath.Join(dir, "template.json")
+	if err := os.WriteFile(tmplPath, []byte(svcTemplate), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	proxyCfg := filepath.Join(dir, "xray.json")
+	if err := os.WriteFile(proxyCfg, []byte(`{"inbounds":[
+		{"tag":"reality-vless","port":10443,"protocol":"vless","settings":{"clients":[{"id":"uuid-rv","flow":"xtls-rprx-vision"}]},"streamSettings":{"security":"reality","realitySettings":{"publicKey":"pk","shortId":"sid","serverNames":["www.microsoft.com"]}}},
+		{"tag":"ss-in","port":10445,"protocol":"shadowsocks","settings":{"password":"pw","method":"chacha20-ietf-poly1305"}}
+	]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rules := `[
+		{"key":"k1","name":"openwrt-xray","enable":true,"targetPort":10443,"targetAddresses":["192.168.100.1"],"state":{"status":"ok","publicAddr":"1.2.3.4:17974"}},
+		{"key":"k2","name":"openwrt-xray-ss","enable":true,"targetPort":10445,"targetAddresses":["192.168.100.1"],"state":{"status":"ok","publicAddr":"1.2.3.4:18189"}},
+		{"key":"k3","name":"ss-proxy","enable":true,"targetPort":8338,"targetAddresses":["192.168.100.1"],"state":{"status":"ok","publicAddr":"1.2.3.4:18173"}}
+	]`
+	up := newMockUpstream(t, rules)
+	yamlCfg := `
+listen: "127.0.0.1:0"
+data_dir: "` + filepath.Join(dir, "data") + `"
+output_dir: "` + filepath.Join(dir, "out") + `"
+providers:
+  - name: gately
+    url: "` + up.srv.URL + `"
+    headers:
+      Authorization: "Bearer gtl_test"
+auto_match: true
+discover_server_ports: true
+discover_processes: false
+config_files: ["` + proxyCfg + `"]
+subscriptions:
+  - name: unused
+    provider: gately
+    port:
+      selector: "[*]"
+      name_field: "name"
+      value_field: "state.publicAddr"
+    client:
+      protocol: vmess
+      host: h
+      uuid: u
+v2ray:
+  template_file: "` + tmplPath + `"
+  mode: combined
+`
+	cfg, err := config.Parse([]byte(yamlCfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rv, ok := svc.Subscription("openwrt-xray")
+	if !ok || !rv.Available || rv.Port != 17974 || rv.Node == nil || rv.Node.PublicKey != "pk" {
+		t.Fatalf("vless-reality auto sub: %+v", rv)
+	}
+	ss, ok := svc.Subscription("openwrt-xray-ss")
+	if !ok || !ss.Available || ss.Node == nil || ss.Node.Protocol != "shadowsocks" {
+		t.Fatalf("shadowsocks auto sub: %+v", ss)
+	}
+	// A rule that never matches is not auto-added to the list.
+	if _, ok := svc.Subscription("ss-proxy"); ok {
+		t.Error("never-matched rule should not be auto-added")
+	}
+
+	// Drift: public port/target port changes so the pair no longer matches.
+	// It is kept in the list and marked, not auto-removed.
+	drifted := `[
+		{"key":"k1","name":"openwrt-xray","enable":true,"targetPort":9999,"targetAddresses":["192.168.100.1"],"state":{"status":"ok","publicAddr":"1.2.3.4:17974"}}
+	]`
+	up.setRules(drifted)
+	svc.Refresh(context.Background(), true)
+	after, ok := svc.Subscription("openwrt-xray")
+	if !ok {
+		t.Fatal("drifted pair should be kept in the list")
+	}
+	if after.Available || after.Error == "" {
+		t.Errorf("drifted pair should be marked unavailable with reason: %+v", after)
+	}
+}

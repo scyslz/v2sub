@@ -206,7 +206,7 @@ v2ray:
 	defer srv.Close()
 
 	_, body := doReq(t, http.MethodGet, srv.URL+"/_config", "", nil)
-	var c map[string]string
+	var c map[string]any
 	if err := json.Unmarshal([]byte(body), &c); err != nil {
 		t.Fatal(err)
 	}

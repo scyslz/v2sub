@@ -9,6 +9,8 @@
     providers: [],
     health: null,
     allUUID: "",
+    autoMatch: false,
+    autoPairs: [],
     adminPrefix: "/api",
     subPrefix: "/sub",
     loading: false
@@ -98,7 +100,10 @@
       if (r.res.status === 401) return; // p2 会统一报错
       state.providers = (r.res.ok && Array.isArray(r.data)) ? r.data : [];
     });
-    return Promise.all([p1, p2, p3]).then(function () {
+    var p4 = state.autoMatch ? apiFetch(adminPath("/v1/automatch")).then(function (r) {
+      state.autoPairs = (r.res.ok && Array.isArray(r.data)) ? r.data : [];
+    }) : Promise.resolve();
+    return Promise.all([p1, p2, p3, p4]).then(function () {
       banner("");
       renderAll();
     }).catch(function (err) {
@@ -524,9 +529,54 @@
     box.appendChild(dl);
   }
 
+  function renderAutoPairs() {
+    var card = $("automatch-card");
+    if (!state.autoMatch) { card.hidden = true; return; }
+    card.hidden = false;
+    var box = $("automatch");
+    clear(box);
+    var pairs = state.autoPairs || [];
+    if (!pairs.length) {
+      box.appendChild(el("p", "muted", "暂无自动匹配项。开启后，STUN 规则的 targetPort 命中本机 v2ray/xray 监听端口会自动加入。"));
+      return;
+    }
+    var wrap = el("div", "table-wrap");
+    var table = el("table");
+    var hr = el("tr");
+    ["规则", "状态", "inbound tag", "targetPort", "公网地址", "原因", "操作"].forEach(function (t) {
+      hr.appendChild(el("th", "", t));
+    });
+    var thead = el("thead"); thead.appendChild(hr); table.appendChild(thead);
+    var tbody = el("tbody");
+    pairs.forEach(function (p) {
+      var tr = el("tr");
+      tr.appendChild(el("td", "", p.rule_name || "—"));
+      var status = p.removed ? el("span", "pill", "已移除")
+        : p.matched ? el("span", "pill ok", "已匹配")
+        : el("span", "pill warn", "失配");
+      var td1 = el("td"); td1.appendChild(status); tr.appendChild(td1);
+      tr.appendChild(el("td", "", p.inbound_tag || "—"));
+      tr.appendChild(el("td", "", p.target_port || "—"));
+      tr.appendChild(el("td", "", p.public_addr || "—"));
+      tr.appendChild(el("td", "break", p.reason || "—"));
+      var td2 = el("td");
+      if (!p.removed) {
+        var rm = el("button", "link-btn", "移除");
+        rm.type = "button";
+        rm.dataset.action = "remove-automatch";
+        rm.dataset.name = p.rule_name;
+        td2.appendChild(rm);
+      }
+      tr.appendChild(td2);
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody); wrap.appendChild(table); box.appendChild(wrap);
+  }
+
   function renderAll() {
     renderStats();
     renderSubs();
+    renderAutoPairs();
     renderProviders();
     renderV2Ray();
   }
@@ -589,6 +639,16 @@
       rotateUUID(name);
       return;
     }
+    if (action === "remove-automatch") {
+      if (!window.confirm("移除「" + name + "」的自动匹配？之后刷新不会自动加回，需清空状态文件才会重新匹配。")) return;
+      apiFetch(adminPath("/v1/automatch/" + encodeURIComponent(name)), { method: "DELETE" }).then(function (r) {
+        if (r.res.status === 401) { banner("需要访问令牌：移除操作受 token 保护。"); return; }
+        if (!r.res.ok) { toast(errMessage(r, "移除失败"), true); return; }
+        toast("已移除自动匹配：" + name);
+        return loadAll();
+      }).catch(function () { toast("移除请求失败：无法连接服务", true); });
+      return;
+    }
     if (action === "view-all") {
       toggleAllView();
       return;
@@ -622,6 +682,7 @@
       if (r.res.ok && r.data) {
         if (r.data.admin_prefix) state.adminPrefix = r.data.admin_prefix;
         if (r.data.sub_prefix) state.subPrefix = r.data.sub_prefix;
+        state.autoMatch = !!r.data.auto_match;
       }
     }).catch(function () { /* fall back to defaults */ }).then(loadAll);
     // 定时静默刷新列表状态（不打断用户展开的面板）

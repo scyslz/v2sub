@@ -55,6 +55,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+admin+"/v1/refresh", s.authedHeader(s.handleRefresh))
 	mux.HandleFunc("POST "+admin+"/v1/uuid/rotate", s.authedHeader(s.handleRotateUUID))
 	mux.HandleFunc("POST "+admin+"/v1/uuid/rotate/{name}", s.authedHeader(s.handleRotateSubUUID))
+	mux.HandleFunc("GET "+admin+"/v1/automatch", s.authed(s.handleAutoPairs))
+	mux.HandleFunc("DELETE "+admin+"/v1/automatch/{name}", s.authedHeader(s.handleRemoveAutoPair))
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	// Non-sensitive route prefixes so the static panel can build URLs.
 	mux.HandleFunc("GET /_config", s.handlePublicConfig)
@@ -415,6 +417,19 @@ func (s *Server) handleSubMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+func (s *Server) handleAutoPairs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.svc.AutoPairs())
+}
+
+func (s *Server) handleRemoveAutoPair(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !s.svc.RemoveAutoPair(name) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "未知的自动匹配项: " + name})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "removed", "name": name})
+}
+
 func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.svc.Providers())
 }
@@ -442,9 +457,10 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePublicConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := s.svc.Config()
-	writeJSON(w, http.StatusOK, map[string]string{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"admin_prefix": cfg.AdminPrefix,
 		"sub_prefix":   cfg.SubPrefix,
+		"auto_match":   cfg.AutoMatch,
 	})
 }
 

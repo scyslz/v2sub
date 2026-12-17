@@ -76,6 +76,11 @@ type Config struct {
 	ConfigFiles         []string `yaml:"config_files"`
 	ConfigDirs          []string `yaml:"config_dirs"`
 	DiscoverProcesses   bool     `yaml:"discover_processes"`
+
+	// AutoMatch enables pairing Gately STUN rules with discovered server
+	// inbounds by targetPort. Matched rules are published automatically;
+	// drifted ones are kept and marked, never auto-removed.
+	AutoMatch bool `yaml:"auto_match"`
 }
 
 // Provider describes one upstream JSON API.

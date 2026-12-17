@@ -1,8 +1,8 @@
-// Package discover reads v2ray/xray config files to find inbound ports, so the
-// operator does not have to hand-fill the server port. It supports explicit
-// config files/dirs and, as a fallback, discovering config paths from the
-// command lines of running v2ray/xray processes. It never starts, stops or
-// reloads any proxy process.
+// Package discover reads v2ray/xray config files to find inbound ports and
+// their client parameters, so v2sub can publish matching subscriptions without
+// hand-written client blocks. It supports explicit config files/dirs and, as a
+// fallback, discovering config paths from running v2ray/xray process command
+// lines. It never starts, stops or reloads any proxy process.
 package discover
 
 import (
@@ -17,22 +17,39 @@ import (
 // it at a fake tree. Set to "" to disable process discovery.
 var ProcRoot = "/proc"
 
+// Inbound is one server inbound discovered from a config file.
+type Inbound struct {
+	Tag       string `json:"tag"`
+	Port      int    `json:"port"`
+	Listen    string `json:"listen"`
+	Protocol  string `json:"protocol"`
+	UUID      string `json:"uuid,omitempty"`
+	Password  string `json:"password,omitempty"`
+	Method    string `json:"method,omitempty"` // shadowsocks cipher
+	AlterID   int    `json:"alter_id,omitempty"`
+	Network   string `json:"network,omitempty"`
+	TLS       string `json:"tls,omitempty"` // "", "tls", "reality"
+	SNI       string `json:"sni,omitempty"`
+	PublicKey string `json:"public_key,omitempty"` // reality
+	ShortID   string `json:"short_id,omitempty"`   // reality
+	Flow      string `json:"flow,omitempty"`
+	Path      string `json:"path,omitempty"` // ws path
+	Config    string `json:"config,omitempty"`
+}
+
 // Result is what was discovered.
 type Result struct {
-	// ByTag maps an inbound tag to its port.
-	ByTag map[string]int
-	// Ports lists all inbound ports found, in discovery order.
-	Ports []int
-	// Files lists the config files that were read successfully.
+	Inbounds []Inbound
+	// ByPort maps a listen port to its inbound (first wins).
+	ByPort map[int]Inbound
+	// Files lists config files read successfully.
 	Files []string
 }
 
 // Options controls a Scan.
 type Options struct {
-	Files []string // explicit config file paths
-	Dirs  []string // directories scanned for *.json
-	// Processes enables /proc scanning to find -config paths. Explicit
-	// files/dirs are always read first.
+	Files     []string
+	Dirs      []string
 	Processes bool
 }
 
@@ -40,7 +57,7 @@ type Options struct {
 // running v2ray/xray process command lines. Unreadable/malformed files are
 // skipped rather than fatal.
 func Scan(opts Options) Result {
-	res := Result{ByTag: map[string]int{}}
+	res := Result{ByPort: map[int]Inbound{}}
 	seen := map[string]bool{}
 	read := func(path string) {
 		path = strings.TrimSpace(path)
@@ -48,19 +65,22 @@ func Scan(opts Options) Result {
 			return
 		}
 		seen[path] = true
-		ports, err := readConfig(path)
-		if err != nil || len(ports) == 0 {
+		ins, err := readConfig(path)
+		if err != nil || len(ins) == 0 {
 			return
 		}
 		res.Files = append(res.Files, path)
-		for _, in := range ports {
-			p, err := in.Port.Int64()
-			if err != nil || p < 1 || p > 65535 {
+		for _, in := range ins {
+			if in.Port < 1 || in.Port > 65535 {
 				continue
 			}
-			res.Ports = append(res.Ports, int(p))
-			if in.Tag != "" {
-				res.ByTag[in.Tag] = int(p)
+			in.Config = path
+			if in.Network == "" {
+				in.Network = "tcp"
+			}
+			res.Inbounds = append(res.Inbounds, in)
+			if _, ok := res.ByPort[in.Port]; !ok {
+				res.ByPort[in.Port] = in
 			}
 		}
 	}
@@ -91,8 +111,6 @@ func Scan(opts Options) Result {
 	return res
 }
 
-// configsFromProcesses finds -config/-c/--config arguments in v2ray/xray
-// process command lines via /proc.
 func configsFromProcesses() []string {
 	if ProcRoot == "" {
 		return nil
@@ -128,8 +146,6 @@ func configsFromProcesses() []string {
 	return out
 }
 
-// configArg extracts the value of -c / -config / --config, supporting both
-// "-config file" and "-config=file" forms.
 func configArg(args []string) string {
 	for i, a := range args {
 		for _, flag := range []string{"-c", "-config", "--config"} {
@@ -157,12 +173,46 @@ func isPID(s string) bool {
 	return err == nil
 }
 
-type inbound struct {
-	Port json.Number `json:"port"`
-	Tag  string      `json:"tag"`
+// raw structures for decoding v2ray/xray JSONC config.
+type rawConfig struct {
+	Inbounds []rawInbound `json:"inbounds"`
+}
+type rawInbound struct {
+	Tag      string          `json:"tag"`
+	Port     json.Number     `json:"port"`
+	Listen   string          `json:"listen"`
+	Protocol string          `json:"protocol"`
+	Settings json.RawMessage `json:"settings"`
+	Stream   json.RawMessage `json:"streamSettings"`
+}
+type rawSettings struct {
+	Clients  []rawClient `json:"clients"`
+	Password string      `json:"password"`
+	Method   string      `json:"method"`
+}
+type rawClient struct {
+	ID       string `json:"id"`
+	Password string `json:"password"`
+	AlterID  int    `json:"alterId"`
+	Flow     string `json:"flow"`
+}
+type rawStream struct {
+	Network    string `json:"network"`
+	Security   string `json:"security"`
+	WSSettings struct {
+		Path string `json:"path"`
+	} `json:"wsSettings"`
+	TLSSettings struct {
+		SNI string `json:"serverName"`
+	} `json:"tlsSettings"`
+	Reality struct {
+		PublicKey   string   `json:"publicKey"`
+		ShortID     string   `json:"shortId"`
+		ServerNames []string `json:"serverNames"`
+	} `json:"realitySettings"`
 }
 
-func readConfig(path string) ([]inbound, error) {
+func readConfig(path string) ([]Inbound, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -170,13 +220,44 @@ func readConfig(path string) ([]inbound, error) {
 	b = stripJSONComments(b)
 	dec := json.NewDecoder(strings.NewReader(string(b)))
 	dec.UseNumber()
-	var doc struct {
-		Inbounds []inbound `json:"inbounds"`
-	}
+	var doc rawConfig
 	if err := dec.Decode(&doc); err != nil {
 		return nil, err
 	}
-	return doc.Inbounds, nil
+	out := make([]Inbound, 0, len(doc.Inbounds))
+	for _, ri := range doc.Inbounds {
+		port, err := ri.Port.Int64()
+		if err != nil {
+			continue
+		}
+		in := Inbound{Tag: ri.Tag, Port: int(port), Listen: ri.Listen, Protocol: strings.ToLower(ri.Protocol)}
+		var set rawSettings
+		_ = json.Unmarshal(ri.Settings, &set)
+		if len(set.Clients) > 0 {
+			c := set.Clients[0]
+			in.UUID = c.ID
+			in.Password = c.Password
+			in.AlterID = c.AlterID
+			in.Flow = c.Flow
+		}
+		if in.Password == "" {
+			in.Password = set.Password
+		}
+		in.Method = set.Method
+		var st rawStream
+		_ = json.Unmarshal(ri.Stream, &st)
+		in.Network = st.Network
+		in.TLS = st.Security
+		in.Path = st.WSSettings.Path
+		in.SNI = st.TLSSettings.SNI
+		in.PublicKey = st.Reality.PublicKey
+		in.ShortID = st.Reality.ShortID
+		if in.SNI == "" && len(st.Reality.ServerNames) > 0 {
+			in.SNI = st.Reality.ServerNames[0]
+		}
+		out = append(out, in)
+	}
+	return out, nil
 }
 
 // stripJSONComments removes // and /* */ comments while respecting quoted

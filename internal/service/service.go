@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"v2sub/internal/automatch"
 	"v2sub/internal/config"
 	"v2sub/internal/discover"
 	"v2sub/internal/extract"
@@ -104,7 +105,10 @@ type Service struct {
 	lastOutputHash  string
 	allUUID         string
 	legacySubUUID   string
-	discoveredPorts map[string]int // inbound tag -> port, from local v2ray/xray processes
+	discoveredPorts map[string]int     // inbound tag -> port (legacy matching)
+	discovered      discover.Result    // full discovery for auto-match
+	autoPairs       *automatch.PairSet // targetPort-matched rule↔inbound pairs
+	autoEnabled     bool               // auto-match mode enabled
 	statePath       string
 	now             func() time.Time
 	refreshInterval time.Duration
@@ -118,6 +122,7 @@ type persisted struct {
 	LastOutput    string                       `json:"last_output_hash,omitempty"`
 	AllUUID       string                       `json:"all_uuid,omitempty"`
 	SubUUID       string                       `json:"sub_uuid,omitempty"` // legacy global UUID, migrated to allUUID
+	AutoPairs     *automatch.PairSet           `json:"auto_pairs,omitempty"`
 	Apply         *persistedApply              `json:"apply,omitempty"`
 }
 
@@ -207,16 +212,24 @@ func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
 		s.subOrder = append(s.subOrder, sc.Name)
 	}
 	s.apply = ApplyStatus{Mode: cfg.V2Ray.Mode, OutputDir: cfg.OutputDir, UpToDate: true}
+	s.autoEnabled = cfg.AutoMatch
+	s.autoPairs = automatch.NewPairSet()
 
-	if cfg.DiscoverServerPorts {
+	if cfg.DiscoverServerPorts || cfg.AutoMatch {
 		res := discover.Scan(discover.Options{
 			Files:     cfg.ConfigFiles,
 			Dirs:      cfg.ConfigDirs,
 			Processes: cfg.DiscoverProcesses,
 		})
-		s.discoveredPorts = res.ByTag
+		s.discovered = res
+		s.discoveredPorts = map[string]int{}
+		for _, in := range res.Inbounds {
+			if in.Tag != "" {
+				s.discoveredPorts[in.Tag] = in.Port
+			}
+		}
 		if len(res.Files) > 0 {
-			log.Info("发现代理配置", "files", res.Files, "ports", res.Ports)
+			log.Info("发现代理配置", "files", res.Files, "inbounds", len(res.Inbounds))
 		} else {
 			log.Warn("已启用端口发现，但未发现可用的代理配置；将回退到配置/动态端口")
 		}
@@ -257,6 +270,55 @@ func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
 
 // Config returns the service config.
 func (s *Service) Config() *config.Config { return s.cfg }
+
+// AutoPairInfo is the panel-facing view of a matched/mismatched pair.
+type AutoPairInfo struct {
+	RuleName   string `json:"rule_name"`
+	InboundTag string `json:"inbound_tag"`
+	TargetPort int    `json:"target_port"`
+	PublicAddr string `json:"public_addr,omitempty"`
+	UUID       string `json:"uuid,omitempty"`
+	Matched    bool   `json:"matched"`
+	Removed    bool   `json:"removed,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// AutoPairs returns a snapshot of all remembered auto-match pairs.
+func (s *Service) AutoPairs() []AutoPairInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []AutoPairInfo
+	if s.autoPairs == nil {
+		return out
+	}
+	for _, p := range s.autoPairs.Pairs {
+		out = append(out, AutoPairInfo{
+			RuleName: p.RuleName, InboundTag: p.InboundTag, TargetPort: p.TargetPort,
+			PublicAddr: p.PublicAddr, UUID: p.UUID, Matched: p.Matched,
+			Removed: p.Removed, Reason: p.Reason,
+		})
+	}
+	return out
+}
+
+// RemoveAutoPair marks a pair as manually removed. It stays removed across
+// refreshes and restarts; the operator can re-enable by clearing state if needed.
+func (s *Service) RemoveAutoPair(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.autoPairs == nil || !s.autoPairs.Remove(name) {
+		return false
+	}
+	if st, ok := s.subs[name]; ok {
+		st.Available = false
+		st.Error = "已手动移除自动匹配"
+		st.ErrorKind = ErrKindUnavailable
+		st.Link = ""
+		st.Node = nil
+	}
+	s.saveStateLocked()
+	return true
+}
 
 // serverPortFor resolves the port the v2ray server listens on for a
 // subscription. Precedence: explicit server_port > discovered inbound port
@@ -376,6 +438,12 @@ func (s *Service) loadState() {
 		st.Key = ps.Key
 	}
 	s.lastOutputHash = p.LastOutput
+	if p.AutoPairs != nil {
+		s.autoPairs = p.AutoPairs
+		if s.autoPairs.Pairs == nil {
+			s.autoPairs.Pairs = map[string]*automatch.Pair{}
+		}
+	}
 	if uuidPattern.MatchString(p.AllUUID) {
 		s.allUUID = p.AllUUID
 	}
@@ -404,6 +472,7 @@ func (s *Service) saveStateLocked() {
 		Subscriptions: map[string]persistedSub{},
 		LastOutput:    s.lastOutputHash,
 		AllUUID:       s.allUUID,
+		AutoPairs:     s.autoPairs,
 	}
 	for name, prov := range s.providers {
 		snap := prov.Snapshot()
@@ -450,6 +519,49 @@ func (s *Service) saveStateLocked() {
 	}
 }
 
+// reconcileAutoMatches pairs fresh Gately rules with discovered inbounds and
+// updates the persisted pair set. New matches are added; drifted ones are kept
+// and marked; manually removed ones stay removed.
+func (s *Service) reconcileAutoMatches() {
+	if !s.autoEnabled || s.autoPairs == nil {
+		return
+	}
+	byPort := automatch.ByPort{}
+	for _, in := range s.discovered.Inbounds {
+		if in.Tag == "" {
+			continue
+		}
+		if _, ok := byPort[in.Port]; !ok {
+			byPort[in.Port] = in.Tag
+		}
+	}
+	for _, name := range s.provOrder {
+		snap := s.providers[name].Snapshot()
+		if !snap.HasData {
+			continue
+		}
+		raw, err := json.Marshal(snap.Data)
+		if err != nil {
+			continue
+		}
+		rules, err := automatch.ParseGatelyRules(raw)
+		if err != nil {
+			s.log.Warn("解析 Gately 规则失败", "provider", name, "error", err)
+			continue
+		}
+		s.autoPairs.Reconcile(rules, byPort)
+	}
+	// Assign a stable subscription UUID to every new pair.
+	for _, p := range s.autoPairs.Pairs {
+		if !uuidPattern.MatchString(p.UUID) {
+			u, err := newUUID()
+			if err == nil {
+				p.UUID = u
+			}
+		}
+	}
+}
+
 // Refresh fetches providers (honouring cache_ttl/min_interval unless force),
 // re-evaluates all subscriptions, persists state and applies v2ray configs
 // when the generated output changed.
@@ -490,6 +602,7 @@ func (s *Service) Refresh(ctx context.Context, force bool) {
 		s.lastRefreshErr = ""
 	}
 	s.lastRefresh = now
+	s.reconcileAutoMatches()
 	s.evaluateLocked(now)
 	s.saveStateLocked()
 	s.mu.Unlock()
@@ -498,13 +611,115 @@ func (s *Service) Refresh(ctx context.Context, force bool) {
 	s.applyOutput(ctx)
 }
 
+// syncAutoSubscriptions materialises auto-matched pairs as subscriptions. The
+// client link is rendered from the discovered server inbound (reality/ss aware)
+// and the rule's public address; the server port is the discovered port.
+func (s *Service) syncAutoSubscriptions(now time.Time) {
+	if !s.autoEnabled || s.autoPairs == nil {
+		return
+	}
+	// Find a provider with Gately data for the rule snapshot.
+	var rawRules json.RawMessage
+	for _, name := range s.provOrder {
+		snap := s.providers[name].Snapshot()
+		if !snap.HasData {
+			continue
+		}
+		if b, err := json.Marshal(snap.Data); err == nil {
+			rawRules = b
+			break
+		}
+	}
+	if rawRules == nil {
+		return
+	}
+	rules, err := automatch.ParseGatelyRules(rawRules)
+	if err != nil {
+		return
+	}
+	ruleBy := map[string]automatch.Rule{}
+	for _, r := range rules {
+		ruleBy[r.Name] = r
+	}
+	for name, p := range s.autoPairs.Pairs {
+		st, exists := s.subs[name]
+		if !exists {
+			st = &SubState{Name: name, Format: s.cfg.Format, UUID: p.UUID}
+			s.subs[name] = st
+			s.subOrder = append(s.subOrder, name)
+		}
+		st.UUID = p.UUID
+		st.Stale = false
+		st.Warning = ""
+		st.Node, st.Link, st.Available, st.Port, st.IP, st.Error, st.ErrorKind = nil, "", false, 0, "", "", ""
+		r := ruleBy[name]
+		if !p.Matched || p.Removed {
+			st.Error = p.Reason
+			if st.Error == "" {
+				st.Error = "targetPort 与本地 v2ray/xray 监听端口不匹配"
+			}
+			st.ErrorKind = ErrKindUnavailable
+			continue
+		}
+		in, ok := s.discovered.ByPort[p.TargetPort]
+		if !ok {
+			st.Error = "未找到对应的 v2ray/xray inbound 参数"
+			st.ErrorKind = ErrKindUnavailable
+			continue
+		}
+		host := r.PublicIP
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		node, nerr := sharelink.FromInbound(name, host, r.PublicPort,
+			in.Protocol, in.UUID, in.Password, in.Method,
+			in.Network, in.TLS, in.SNI, in.PublicKey, in.ShortID, in.Flow, in.Path)
+		if nerr != nil {
+			st.Error = nerr.Error()
+			st.ErrorKind = ErrKindRender
+			continue
+		}
+		st.Available = true
+		st.Port = r.PublicPort
+		st.IP = host
+		st.Node = &node
+		st.Link = node.URI
+		st.Provider = "auto"
+	}
+
+	// Version/content hash for auto subscriptions.
+	for name := range s.autoPairs.Pairs {
+		st, ok := s.subs[name]
+		if !ok {
+			continue
+		}
+		content := "unavailable"
+		if st.Available {
+			content = st.Link
+		}
+		sum := sha256.Sum256([]byte(content))
+		hash := hex.EncodeToString(sum[:])
+		if hash != st.ContentHash {
+			st.Version++
+			st.ContentHash = hash
+			st.UpdatedAt = now
+		}
+	}
+}
+
 func (s *Service) evaluateLocked(now time.Time) {
+	s.syncAutoSubscriptions(now)
 	subCfg := map[string]config.Subscription{}
 	for _, sc := range s.cfg.Subscriptions {
 		subCfg[sc.Name] = sc
 	}
 	var mappings []v2ray.Mapping
 	for _, name := range s.subOrder {
+		if s.autoPairs != nil {
+			if _, auto := s.autoPairs.Pairs[name]; auto {
+				continue // materialised by syncAutoSubscriptions
+			}
+		}
 		st := s.subs[name]
 		sc := subCfg[name]
 		prov := s.providers[sc.Provider]
@@ -574,16 +789,23 @@ func (s *Service) evaluateLocked(now time.Time) {
 		}
 
 		// Version/content hash: change when the published content changes.
-		content := "unavailable"
-		if st.Available {
-			content = st.Link
+		// Auto-matched subscriptions are versioned in syncAutoSubscriptions.
+		_, auto := false, false
+		if s.autoPairs != nil {
+			_, auto = s.autoPairs.Pairs[name]
 		}
-		sum := sha256.Sum256([]byte(content))
-		hash := hex.EncodeToString(sum[:])
-		if hash != st.ContentHash {
-			st.Version++
-			st.ContentHash = hash
-			st.UpdatedAt = now
+		if !auto {
+			content := "unavailable"
+			if st.Available {
+				content = st.Link
+			}
+			sum := sha256.Sum256([]byte(content))
+			hash := hex.EncodeToString(sum[:])
+			if hash != st.ContentHash {
+				st.Version++
+				st.ContentHash = hash
+				st.UpdatedAt = now
+			}
 		}
 		if st.UpdatedAt.IsZero() {
 			st.UpdatedAt = now
