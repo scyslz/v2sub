@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"v2sub/internal/config"
+	"v2sub/internal/discover"
 	"v2sub/internal/extract"
 	"v2sub/internal/provider"
 	"v2sub/internal/sharelink"
@@ -103,6 +104,7 @@ type Service struct {
 	lastOutputHash  string
 	allUUID         string
 	legacySubUUID   string
+	discoveredPorts map[string]int // inbound tag -> port, from local v2ray/xray processes
 	statePath       string
 	now             func() time.Time
 	refreshInterval time.Duration
@@ -171,10 +173,8 @@ func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
 		return nil, err
 	}
 	writer, err := v2ray.NewWriter(v2ray.WriteOptions{
-		OutputDir:  cfg.OutputDir,
-		Apply:      cfg.V2Ray.Apply,
-		ReloadCmd:  cfg.V2Ray.ReloadCmd,
-		RestartCmd: cfg.V2Ray.RestartCmd,
+		OutputDir: cfg.OutputDir,
+		Apply:     "write_only",
 	})
 	if err != nil {
 		return nil, err
@@ -207,6 +207,20 @@ func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
 		s.subOrder = append(s.subOrder, sc.Name)
 	}
 	s.apply = ApplyStatus{Mode: cfg.V2Ray.Mode, OutputDir: cfg.OutputDir, UpToDate: true}
+
+	if cfg.DiscoverServerPorts {
+		res := discover.Scan(discover.Options{
+			Files:     cfg.ConfigFiles,
+			Dirs:      cfg.ConfigDirs,
+			Processes: cfg.DiscoverProcesses,
+		})
+		s.discoveredPorts = res.ByTag
+		if len(res.Files) > 0 {
+			log.Info("发现代理配置", "files", res.Files, "ports", res.Ports)
+		} else {
+			log.Warn("已启用端口发现，但未发现可用的代理配置；将回退到配置/动态端口")
+		}
+	}
 
 	if cfg.DataDir != "" {
 		s.statePath = filepath.Join(cfg.DataDir, "state.json")
@@ -243,6 +257,21 @@ func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
 
 // Config returns the service config.
 func (s *Service) Config() *config.Config { return s.cfg }
+
+// serverPortFor resolves the port the v2ray server listens on for a
+// subscription. Precedence: explicit server_port > discovered inbound port
+// (matched by tag == subscription name) > dynamic public port.
+func (s *Service) serverPortFor(sc config.Subscription, dynamic int) int {
+	if sc.ServerPort > 0 {
+		return sc.ServerPort
+	}
+	if s.discoveredPorts != nil {
+		if p, ok := s.discoveredPorts[sc.Name]; ok {
+			return p
+		}
+	}
+	return dynamic
+}
 
 // SubUUID is the UUID of one subscription, used in /sub/<uuid>/<name>.
 func (s *Service) SubUUID(name string) string {
@@ -536,12 +565,9 @@ func (s *Service) evaluateLocked(now time.Time) {
 					st.Link = node.URI
 					st.Error = ""
 					st.ErrorKind = ""
-					// The v2ray server listens on a fixed forward/local port; the
-					// client subscription link uses the dynamic public port.
-					serverPort := res.Port
-					if sc.ServerPort > 0 {
-						serverPort = sc.ServerPort
-					}
+					// The v2ray server listens on a fixed forward/local port;
+					// the client subscription link uses the dynamic public port.
+					serverPort := s.serverPortFor(sc, res.Port)
 					mappings = append(mappings, v2ray.Mapping{Name: name, Port: serverPort, IP: ip, Key: res.Key})
 				}
 			}

@@ -13,6 +13,18 @@ refresh_interval: "1m"        # 后台刷新间隔；订阅内容变化时版本
 token: "${SUB_TOKEN}"         # 下游访问令牌；不设置环境变量 SUB_TOKEN 时请改为 ""
 format: base64                # 订阅默认格式：base64 | json（可用 ?format=json 按请求覆盖）
 
+# 反向代理路径前缀（默认 /api、/sub）。改这里后前端会自动跟随。
+admin_prefix: "/api"          # 管理/列表/刷新/重置 UUID 等接口前缀
+sub_prefix: "/sub"            # 订阅接口前缀（/sub/<uuid>/<name> 等）
+
+# 自动发现 v2ray/xray 监听端口（可免手填 server_port）：
+# 显式 config_files/config_dirs 优先；discover_processes 开启后再从运行中的
+# v2ray/xray 进程命令行 -config 参数补充发现。只读取配置，绝不启停/操作代理进程。
+discover_server_ports: false
+config_files: []
+config_dirs: []
+discover_processes: false
+
 providers:
   - name: gately
     url: "http://192.168.1.2:16680/api/stun/rules"   # Gately 管理 API：GET {base_url}/api/stun/rules
@@ -72,6 +84,5 @@ subscriptions:
 v2ray:
   template_file: "./template.json"
   mode: combined                # combined（单份合并配置）| per_mapping（每个映射一个文件）
-  apply: write_only             # write_only | reload_cmd | restart_cmd
   reload_cmd: ""                # 例："systemctl reload v2ray"（由部署方提供）
   restart_cmd: ""               # 例："systemctl restart v2ray"

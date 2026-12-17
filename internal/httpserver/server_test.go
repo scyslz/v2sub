@@ -140,7 +140,6 @@ subscriptions:
 v2ray:
   template_file: "` + tmplPath + `"
   mode: combined
-  apply: write_only
 `
 	cfg, err := config.Parse([]byte(cfgYAML))
 	if err != nil {
@@ -153,6 +152,79 @@ v2ray:
 	srv := httptest.NewServer(New(svc, nil).Handler())
 	t.Cleanup(srv.Close)
 	return srv, svc
+}
+
+// TestCustomPrefixesAndPublicConfig verifies that route prefixes are
+// configurable and exposed to the static panel via /_config.
+func TestCustomPrefixesAndPublicConfig(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(testGatelyRules))
+	}))
+	defer upstream.Close()
+	dir := t.TempDir()
+	tmplPath := filepath.Join(dir, "template.json")
+	if err := os.WriteFile(tmplPath, []byte(testTemplate), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgYAML := `
+listen: "127.0.0.1:0"
+data_dir: "` + filepath.Join(dir, "data") + `"
+output_dir: "` + filepath.Join(dir, "out") + `"
+admin_prefix: "/manage"
+sub_prefix: "/s"
+providers:
+  - name: gately
+    url: "` + upstream.URL + `/api/stun/rules"
+subscriptions:
+  - name: nas
+    provider: gately
+    port:
+      selector: "[*]"
+      name_field: "name"
+      value_field: "state.publicAddr"
+      status_field: "state.status"
+      status_ok: "ok"
+      enabled_field: "enable"
+    client:
+      protocol: vmess
+      host: "vpn.example.com"
+      uuid: "00000000-0000-0000-0000-000000000000"
+      remark: "nas-{PORT}"
+v2ray:
+  template_file: "` + tmplPath + `"
+  mode: combined
+`
+	cfg, err := config.Parse([]byte(cfgYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := service.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(New(svc, nil).Handler())
+	defer srv.Close()
+
+	_, body := doReq(t, http.MethodGet, srv.URL+"/_config", "", nil)
+	var c map[string]string
+	if err := json.Unmarshal([]byte(body), &c); err != nil {
+		t.Fatal(err)
+	}
+	if c["admin_prefix"] != "/manage" || c["sub_prefix"] != "/s" {
+		t.Errorf("_config: %v", c)
+	}
+	res, _ := doReq(t, http.MethodGet, srv.URL+"/manage/v1/subscriptions", "", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("custom admin path status = %d", res.StatusCode)
+	}
+	res, _ = doReq(t, http.MethodGet, srv.URL+"/api/v1/subscriptions", "", nil)
+	if res.StatusCode == http.StatusOK {
+		t.Errorf("old admin path should be gone, got %d", res.StatusCode)
+	}
+	res, _ = doReq(t, http.MethodGet, srv.URL+"/s/nas", "", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("custom sub path status = %d", res.StatusCode)
+	}
 }
 
 func doReq(t *testing.T, method, url, token string, body io.Reader) (*http.Response, string) {

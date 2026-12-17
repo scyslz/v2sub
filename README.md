@@ -61,6 +61,11 @@ bash scripts/e2e.sh                     # 端到端联调：自动构建 + 本�
 | `refresh_interval` | `1m` | 后台刷新间隔（须为正数） |
 | `token` | 空 | 下游访问令牌；可用 `${ENV}` 引用。空 = 不鉴权并警告。支持 `Authorization: Bearer` 或 `?token=`，常量时间比较 |
 | `format` | `base64` | 订阅默认格式：`base64` / `json`，请求可用 `?format=` 覆盖；单订阅也可用 `format` 字段覆盖 |
+| `admin_prefix` | `/api` | 管理/列表/刷新/重置 UUID 接口前缀（反代时挂到通用认证后） |
+| `sub_prefix` | `/sub` | 订阅接口前缀（`/sub/<uuid>/<name>` 等，反代时放行） |
+| `discover_server_ports` | `false` | 自动发现 v2ray/xray 的 inbounds 端口作为服务端端口（按 tag == 订阅名匹配，优先级低于显式 `server_port`） |
+| `config_files` / `config_dirs` | 空 | 显式指定要扫描的代理配置文件/目录（目录内 `*.json`）；读 JSON（含 JSONC 注释），绝不启停代理进程 |
+| `discover_processes` | `false` | 为 `true` 时额外从运行中 v2ray/xray 进程的 `-config` 参数发现配置路径（扫 `/proc`） |
 | `providers[].name/url` | — | 上游名称（`[A-Za-z0-9._-]`）与地址（http/https，支持 `${ENV}`） |
 | `providers[].headers` | — | 请求头，值支持 `${ENV}`；默认加 `Accept: application/json` |
 | `providers[].timeout` | `10s` | 单次请求超时 |
@@ -73,8 +78,7 @@ bash scripts/e2e.sh                     # 端到端联调：自动构建 + 本�
 | `subscriptions[].client` | — | 订阅链接的客户端参数，见下 |
 | `v2ray.template_file` | — | v2ray 服务端配置模板（JSON 文本，必须含 `{PORT}`） |
 | `v2ray.mode` | `combined` | `combined` 所有可用映射合并成一份 `combined.json`；`per_mapping` 每个映射一个 `<name>.json` |
-| `v2ray.apply` | `write_only` | `write_only` 仅写文件；`reload_cmd` 写完后执行 `reload_cmd`；`restart_cmd` 写完后执行 `restart_cmd` |
-| `v2ray.reload_cmd/restart_cmd` | 空 | 由部署方提供的外部命令，经 `/bin/sh -c` 执行，超时 30s；失败会记录在状态里（文件已写入） |
+| 操作代理进程 | — | v2sub 只写配置文件，**不启动/停止/reload v2ray/xray**；进程管理由部署方负责 |
 
 ### 按 name 取值的 JSON 路径语法
 
@@ -153,6 +157,7 @@ bash scripts/e2e.sh                     # 端到端联调：自动构建 + 本�
 | `POST /api/v1/uuid/rotate/<name>` | token（仅 Header） | 只重置指定订阅的 UUID，其他订阅链接保持有效。返回新 `uuid` |
 | `GET /qr?text=<url>` | 否 | 把任意文本（通常是带 token 的订阅地址）编码成 PNG 二维码，供手机客户端扫码导入；无状态、不含服务端数据，文本上限 2048 字节 |
 | `GET /healthz` | 否 | `status`（`ok` / `degraded` / `starting`）、`last_refresh_at`、`last_refresh_error`、`stale_providers`、`available_subscriptions`、`total_subscriptions`、`v2ray` 输出状态。不返回任何种子/令牌 |
+| `GET /_config` | 否 | 仅返回 `admin_prefix`/`sub_prefix`，供静态面板自动跟随自定义路由前缀；不含任何敏感数据 |
 
 **鉴权方式**：`Authorization: Bearer <token>`，或订阅端点上的 `?token=<token>`（方便填进只支持 URL 的客户端）。`/healthz` 与静态面板本身不做鉴权、也不含敏感数据；`POST /api/v1/refresh` 只接受 Header（不接受 query token，避免令牌进入日志/Referer）。
 

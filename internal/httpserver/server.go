@@ -38,20 +38,26 @@ func New(svc *service.Service, log *slog.Logger) *Server {
 // Handler returns the routed http.Handler.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /sub/{name}", s.handleSub)
-	mux.HandleFunc("GET /sub/all", s.handleSubAll)
+	cfg := s.svc.Config()
+	sub := cfg.SubPrefix
+	admin := cfg.AdminPrefix
+
+	mux.HandleFunc("GET "+sub+"/{name}", s.handleSub)
+	mux.HandleFunc("GET "+sub+"/all", s.handleSubAll)
 	// Unguessable URLs: /sub/<uuid>/<name> and /sub/<uuid>/all. The old paths
 	// remain available for existing clients.
-	mux.HandleFunc("GET /sub/{uuid}/{name}", s.handleSubWithUUID)
-	mux.HandleFunc("GET /sub/{uuid}/all", s.handleSubAllWithUUID)
+	mux.HandleFunc("GET "+sub+"/{uuid}/{name}", s.handleSubWithUUID)
+	mux.HandleFunc("GET "+sub+"/{uuid}/all", s.handleSubAllWithUUID)
 
-	mux.HandleFunc("GET /api/v1/subscriptions", s.authed(s.handleSubs))
-	mux.HandleFunc("GET /api/v1/subscriptions/{name}", s.authed(s.handleSubMeta))
-	mux.HandleFunc("GET /api/v1/providers", s.authed(s.handleProviders))
-	mux.HandleFunc("POST /api/v1/refresh", s.authedHeader(s.handleRefresh))
-	mux.HandleFunc("POST /api/v1/uuid/rotate", s.authedHeader(s.handleRotateUUID))
-	mux.HandleFunc("POST /api/v1/uuid/rotate/{name}", s.authedHeader(s.handleRotateSubUUID))
+	mux.HandleFunc("GET "+admin+"/v1/subscriptions", s.authed(s.handleSubs))
+	mux.HandleFunc("GET "+admin+"/v1/subscriptions/{name}", s.authed(s.handleSubMeta))
+	mux.HandleFunc("GET "+admin+"/v1/providers", s.authed(s.handleProviders))
+	mux.HandleFunc("POST "+admin+"/v1/refresh", s.authedHeader(s.handleRefresh))
+	mux.HandleFunc("POST "+admin+"/v1/uuid/rotate", s.authedHeader(s.handleRotateUUID))
+	mux.HandleFunc("POST "+admin+"/v1/uuid/rotate/{name}", s.authedHeader(s.handleRotateSubUUID))
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	// Non-sensitive route prefixes so the static panel can build URLs.
+	mux.HandleFunc("GET /_config", s.handlePublicConfig)
 	// Stateless QR renderer for subscription URLs (including ?token=).
 	mux.HandleFunc("GET /qr", s.handleQR)
 
@@ -431,6 +437,14 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		"last_error":      h.LastError,
 		"providers":       s.svc.Providers(),
 		"v2ray":           h.V2Ray,
+	})
+}
+
+func (s *Server) handlePublicConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.svc.Config()
+	writeJSON(w, http.StatusOK, map[string]string{
+		"admin_prefix": cfg.AdminPrefix,
+		"sub_prefix":   cfg.SubPrefix,
 	})
 }
 

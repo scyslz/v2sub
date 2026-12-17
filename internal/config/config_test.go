@@ -40,7 +40,6 @@ subscriptions:
 v2ray:
   template_file: "./template.json"
   mode: combined
-  apply: write_only
 `
 
 func TestParseValidAndExpandEnv(t *testing.T) {
@@ -62,7 +61,7 @@ func TestParseValidAndExpandEnv(t *testing.T) {
 	if cfg.RefreshInterval.Duration != time.Minute {
 		t.Errorf("refresh: %v", cfg.RefreshInterval)
 	}
-	if cfg.Format != "base64" || cfg.V2Ray.Mode != "combined" || cfg.V2Ray.Apply != "write_only" {
+	if cfg.Format != "base64" || cfg.V2Ray.Mode != "combined" {
 		t.Errorf("defaults wrong: %+v %+v", cfg.Format, cfg.V2Ray)
 	}
 }
@@ -81,6 +80,30 @@ func TestParseServerPort(t *testing.T) {
 	bad := strings.Replace(y, "server_port: 50443", "server_port: 70000", 1)
 	if _, err := Parse([]byte(bad)); err == nil {
 		t.Fatal("expected error for out-of-range server_port")
+	}
+}
+
+func TestRoutePrefixes(t *testing.T) {
+	t.Setenv("TEST_SUB_TOKEN", "sub-secret")
+	t.Setenv("TEST_GATELY_TOKEN", "gtl_abc")
+	cfg, err := Parse([]byte(sampleYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AdminPrefix != "/api" || cfg.SubPrefix != "/sub" {
+		t.Errorf("defaults: admin=%q sub=%q", cfg.AdminPrefix, cfg.SubPrefix)
+	}
+	custom := strings.Replace(sampleYAML, "refresh_interval: \"1m\"", "refresh_interval: \"1m\"\nadmin_prefix: admin/api\nsub_prefix: /s/", 1)
+	cfg2, err := Parse([]byte(custom))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.AdminPrefix != "/admin/api" || cfg2.SubPrefix != "/s" {
+		t.Errorf("normalized: admin=%q sub=%q", cfg2.AdminPrefix, cfg2.SubPrefix)
+	}
+	bad := strings.Replace(sampleYAML, "refresh_interval: \"1m\"", "refresh_interval: \"1m\"\nadmin_prefix: /api\nsub_prefix: /api", 1)
+	if _, err := Parse([]byte(bad)); err == nil {
+		t.Fatal("expected error when prefixes collide")
 	}
 }
 
@@ -138,13 +161,10 @@ func TestValidationErrors(t *testing.T) {
 		"bad alter_id": {func(s string) string {
 			return strings.Replace(s, "remark: \"nas-{PORT}\"", "remark: x\n      alter_id: 70000", 1)
 		}, "alter_id"},
-		"bad mode":            {func(s string) string { return strings.Replace(s, "mode: combined", "mode: x", 1) }, "mode"},
-		"bad apply":           {func(s string) string { return strings.Replace(s, "apply: write_only", "apply: x", 1) }, "apply"},
-		"reload without cmd":  {func(s string) string { return strings.Replace(s, "apply: write_only", "apply: reload_cmd", 1) }, "reload_cmd"},
-		"restart without cmd": {func(s string) string { return strings.Replace(s, "apply: write_only", "apply: restart_cmd", 1) }, "restart_cmd"},
-		"no template":         {func(s string) string { return strings.Replace(s, "template_file: \"./template.json\"", "", 1) }, "template_file"},
-		"bad format":          {func(s string) string { return s + "\nformat: xml\n" }, "format"},
-		"negative retries":    {func(s string) string { return strings.Replace(s, "retries: 2", "retries: -1", 1) }, "retries"},
+		"bad mode":         {func(s string) string { return strings.Replace(s, "mode: combined", "mode: x", 1) }, "mode"},
+		"no template":      {func(s string) string { return strings.Replace(s, "template_file: \"./template.json\"", "", 1) }, "template_file"},
+		"bad format":       {func(s string) string { return s + "\nformat: xml\n" }, "format"},
+		"negative retries": {func(s string) string { return strings.Replace(s, "retries: 2", "retries: -1", 1) }, "retries"},
 		"negative interval": {func(s string) string {
 			return strings.Replace(s, "refresh_interval: \"1m\"", "refresh_interval: \"-1s\"", 1)
 		}, "refresh_interval"},

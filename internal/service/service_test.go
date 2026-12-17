@@ -181,7 +181,6 @@ subscriptions:
 v2ray:
   template_file: "` + tmplPath + `"
   mode: ` + mode + `
-  apply: write_only
 `
 	cfg, err := config.Parse([]byte(yamlCfg))
 	if err != nil {
@@ -533,7 +532,6 @@ subscriptions:
 v2ray:
   template_file: "` + tmplPath + `"
   mode: combined
-  apply: write_only
 `
 	cfg, err := config.Parse([]byte(yamlCfg))
 	if err != nil {
@@ -578,5 +576,74 @@ v2ray:
 	raw2, _ := os.ReadFile(filepath.Join(outDir, "combined.json"))
 	if string(raw2) != string(raw) {
 		t.Errorf("v2ray config should stay unchanged when only the public port changes")
+	}
+}
+
+func TestDiscoveredServerPort(t *testing.T) {
+	up := newMockUpstream(t, rulesV1)
+	dir := t.TempDir()
+	outDir := filepath.Join(dir, "out")
+	tmplPath := filepath.Join(dir, "template.json")
+	if err := os.WriteFile(tmplPath, []byte(svcTemplate), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A discovered v2ray config whose inbound tag matches the subscription.
+	proxyCfg := filepath.Join(dir, "proxy.json")
+	if err := os.WriteFile(proxyCfg, []byte(`{"inbounds":[{"tag":"nas","port":50999}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	yamlCfg := `
+listen: "127.0.0.1:0"
+data_dir: "` + filepath.Join(dir, "data") + `"
+output_dir: "` + outDir + `"
+providers:
+  - name: gately
+    url: "` + up.srv.URL + `"
+    headers:
+      Authorization: "Bearer gtl_test"
+discover_server_ports: true
+config_files: ["` + proxyCfg + `"]
+subscriptions:
+  - name: nas
+    provider: gately
+    port:
+      selector: "[*]"
+      name_field: "name"
+      value_field: "state.publicAddr"
+      status_field: "state.status"
+      status_ok: "ok"
+      enabled_field: "enable"
+    client:
+      protocol: vmess
+      host: "vpn.example.com"
+      uuid: "00000000-0000-0000-0000-000000000000"
+      remark: "nas-{PORT}"
+v2ray:
+  template_file: "` + tmplPath + `"
+  mode: combined
+`
+	cfg, err := config.Parse([]byte(yamlCfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := svc.Subscription("nas")
+	if st.Port != 45678 {
+		t.Errorf("client port should still be dynamic public port, got %d", st.Port)
+	}
+	raw, _ := os.ReadFile(filepath.Join(outDir, "combined.json"))
+	var doc struct {
+		Inbounds []struct {
+			Port int `json:"port"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Inbounds) != 1 || doc.Inbounds[0].Port != 50999 {
+		t.Errorf("server port should come from discovered config (50999): %+v", doc.Inbounds)
 	}
 }

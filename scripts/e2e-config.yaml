@@ -74,4 +74,3 @@ subscriptions:
 v2ray:
   template_file: "./template.json"
   mode: combined
-  apply: write_only

@@ -60,6 +60,22 @@ type Config struct {
 	Providers       []Provider     `yaml:"providers"`
 	Subscriptions   []Subscription `yaml:"subscriptions"`
 	V2Ray           V2Ray          `yaml:"v2ray"`
+
+	// Route prefixes for reverse-proxy integration. Defaults keep backward
+	// compatibility: /api for management, /sub for subscriptions.
+	AdminPrefix string `yaml:"admin_prefix"`
+	SubPrefix   string `yaml:"sub_prefix"`
+
+	// DiscoverServerPorts enables automatic discovery of v2ray/xray inbound
+	// ports. Explicit config_files/config_dirs are read (preferred); when
+	// discover_processes is true, config paths are also found by scanning the
+	// command lines of running v2ray/xray processes via /proc. Discovered
+	// ports are matched by inbound tag == subscription name. Explicit
+	// subscriptions[].server_port still takes precedence.
+	DiscoverServerPorts bool     `yaml:"discover_server_ports"`
+	ConfigFiles         []string `yaml:"config_files"`
+	ConfigDirs          []string `yaml:"config_dirs"`
+	DiscoverProcesses   bool     `yaml:"discover_processes"`
 }
 
 // Provider describes one upstream JSON API.
@@ -117,13 +133,11 @@ type Subscription struct {
 	ServerPort int `yaml:"server_port"`
 }
 
-// V2Ray controls server config generation and application.
+// V2Ray controls server config generation. v2sub only writes files; it never
+// starts, stops or reloads a proxy process (operation is out of scope).
 type V2Ray struct {
 	TemplateFile string `yaml:"template_file"`
 	Mode         string `yaml:"mode"`
-	Apply        string `yaml:"apply"`
-	ReloadCmd    string `yaml:"reload_cmd"`
-	RestartCmd   string `yaml:"restart_cmd"`
 }
 
 // NamePattern is the allowed subscription name pattern.
@@ -198,6 +212,16 @@ func (c *Config) ApplyDefaultsAndValidate() error {
 	}
 	if c.Format != "base64" && c.Format != "json" {
 		return fmt.Errorf("format 只能是 base64 或 json，当前为 %q", c.Format)
+	}
+	var perr error
+	if c.AdminPrefix, perr = normalizePrefix(c.AdminPrefix, "/api"); perr != nil {
+		return fmt.Errorf("admin_prefix: %w", perr)
+	}
+	if c.SubPrefix, perr = normalizePrefix(c.SubPrefix, "/sub"); perr != nil {
+		return fmt.Errorf("sub_prefix: %w", perr)
+	}
+	if c.AdminPrefix == c.SubPrefix {
+		return fmt.Errorf("admin_prefix 与 sub_prefix 不能相同")
 	}
 	if c.Token != "" {
 		t, err := expandEnv(c.Token)
@@ -364,27 +388,32 @@ func (c *Config) ApplyDefaultsAndValidate() error {
 	if v.Mode != "combined" && v.Mode != "per_mapping" {
 		return fmt.Errorf("v2ray.mode 只能是 combined 或 per_mapping，当前为 %q", v.Mode)
 	}
-	v.Apply = strings.ToLower(strings.TrimSpace(v.Apply))
-	if v.Apply == "" {
-		v.Apply = "write_only"
-	}
-	switch v.Apply {
-	case "write_only":
-	case "reload_cmd":
-		if strings.TrimSpace(v.ReloadCmd) == "" {
-			return fmt.Errorf("v2ray.apply 为 reload_cmd 时必须配置 v2ray.reload_cmd")
-		}
-	case "restart_cmd":
-		if strings.TrimSpace(v.RestartCmd) == "" {
-			return fmt.Errorf("v2ray.apply 为 restart_cmd 时必须配置 v2ray.restart_cmd")
-		}
-	default:
-		return fmt.Errorf("v2ray.apply 只能是 write_only / reload_cmd / restart_cmd，当前为 %q", v.Apply)
-	}
 	if strings.TrimSpace(v.TemplateFile) == "" {
 		return fmt.Errorf("必须配置 v2ray.template_file")
 	}
 	return nil
+}
+
+// normalizePrefix turns a configured path prefix into a canonical "/x/y"
+// form (leading slash, no trailing slash). Empty means use def.
+func normalizePrefix(raw, def string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return def, nil
+	}
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	s = strings.TrimRight(s, "/")
+	if s == "" || strings.Contains(s, "?") || strings.Contains(s, "#") || strings.Contains(s, "//") {
+		return "", fmt.Errorf("非法的路径前缀 %q", raw)
+	}
+	for _, part := range strings.Split(s, "/")[1:] {
+		if part == "." || part == ".." {
+			return "", fmt.Errorf("路径前缀含非法段 %q", raw)
+		}
+	}
+	return s, nil
 }
 
 // httpCanonicalHeader canonicalises a header name like textproto.CanonicalMIMEHeaderKey

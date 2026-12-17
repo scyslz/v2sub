@@ -9,6 +9,8 @@
     providers: [],
     health: null,
     allUUID: "",
+    adminPrefix: "/api",
+    subPrefix: "/sub",
     loading: false
   };
 
@@ -39,6 +41,8 @@
     var sep = url.indexOf("?") >= 0 ? "&" : "?";
     return url + sep + "token=" + encodeURIComponent(state.token);
   }
+
+  function adminPath(p) { return state.adminPrefix + p; }
 
   function toast(msg, isErr) {
     var t = $("toast");
@@ -84,13 +88,13 @@
     state.loading = true;
     $("btn-refresh").disabled = true;
     var p1 = apiFetch("/healthz").then(function (r) { state.health = (r.res.ok && r.data) ? r.data : null; });
-    var p2 = apiFetch("/api/v1/subscriptions").then(function (r) {
+    var p2 = apiFetch(adminPath("/v1/subscriptions")).then(function (r) {
       if (r.res.status === 401) throw new Error("401");
       if (!r.res.ok || !Array.isArray(r.data)) throw new Error(errMessage(r, "加载订阅列表失败"));
       state.subs = r.data;
       state.allUUID = (r.data[0] && typeof r.data[0].all_uuid === "string") ? r.data[0].all_uuid : "";
     });
-    var p3 = apiFetch("/api/v1/providers").then(function (r) {
+    var p3 = apiFetch(adminPath("/v1/providers")).then(function (r) {
       if (r.res.status === 401) return; // p2 会统一报错
       state.providers = (r.res.ok && Array.isArray(r.data)) ? r.data : [];
     });
@@ -120,7 +124,7 @@
     if (state.loading) return;
     state.loading = true;
     $("btn-refresh").disabled = true;
-    apiFetch("/api/v1/refresh", { method: "POST" }).then(function (r) {
+    apiFetch(adminPath("/v1/refresh"), { method: "POST" }).then(function (r) {
       if (r.res.status === 401) {
         banner("需要访问令牌：立即刷新接口受 token 保护，请填写正确的令牌。");
         return;
@@ -140,7 +144,7 @@
 
   function rotateUUID(name) {
     var isSingle = !!name;
-    var endpoint = isSingle ? "/api/v1/uuid/rotate/" + encodeURIComponent(name) : "/api/v1/uuid/rotate";
+    var endpoint = isSingle ? adminPath("/v1/uuid/rotate/" + encodeURIComponent(name)) : adminPath("/v1/uuid/rotate");
     var msg = isSingle
       ? "重置「" + name + "」的 UUID 会让它的旧订阅地址和二维码失效（其他订阅不受影响）。确定继续？"
       : "重置全部订阅 UUID 和「全部订阅」UUID，所有旧订阅地址和二维码都会失效，需重新导入客户端。确定继续？";
@@ -287,13 +291,13 @@
 
   function subPath(name, format) {
     var uuid = subUUID(name);
-    var base = uuid ? "/sub/" + encodeURIComponent(uuid) + "/" : "/sub/";
+    var base = uuid ? state.subPrefix + "/" + encodeURIComponent(uuid) + "/" : state.subPrefix + "/";
     return base + encodeURIComponent(name) + (format === "json" ? "?format=json" : "");
   }
 
   /* all 链接用独立的 UUID，形如 /sub/<all-uuid>。 */
   function allPath(format) {
-    var p = state.allUUID ? "/sub/" + encodeURIComponent(state.allUUID) : "/sub/all";
+    var p = state.allUUID ? state.subPrefix + "/" + encodeURIComponent(state.allUUID) : state.subPrefix + "/all";
     return p + (format === "json" ? "?format=json" : "");
   }
 
@@ -612,7 +616,14 @@
     $("btn-rotate-uuid").addEventListener("click", function () { rotateUUID(); });
     document.addEventListener("click", onClick);
 
-    loadAll();
+    // Load non-sensitive route prefixes first so every later request uses the
+    // configured admin/sub paths.
+    apiFetch("/_config").then(function (r) {
+      if (r.res.ok && r.data) {
+        if (r.data.admin_prefix) state.adminPrefix = r.data.admin_prefix;
+        if (r.data.sub_prefix) state.subPrefix = r.data.sub_prefix;
+      }
+    }).catch(function () { /* fall back to defaults */ }).then(loadAll);
     // 定时静默刷新列表状态（不打断用户展开的面板）
     setInterval(function () {
       if (document.hidden || state.loading) return;

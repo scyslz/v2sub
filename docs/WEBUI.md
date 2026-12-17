@@ -13,6 +13,7 @@ go run ./cmd/v2sub -config config.yaml
 
 - 代码默认监听 `127.0.0.1:8080`，示例配置改为 `0.0.0.0:8080`；如需从其他机器访问请使用 `0.0.0.0` 并**务必配置 `token`**（未配置 token 时后端与面板都不鉴权，启动日志会给出警告），且放在反向代理/TLS 之后。
 - 页面为单页静态资源（`index.html` / `style.css` / `app.js`），由 `internal/webui` 通过 `go:embed` 打包进二进制，无前端构建步骤、无第三方 JS/CSS 依赖。
+- 路由前缀可通过 `admin_prefix`（默认 `/api`）与 `sub_prefix`（默认 `/sub`）配置；面板启动时会请求公开的 `GET /_config` 获取这两个前缀并自动跟随，因此下表中的 `/api/...`、`/sub/...` 均为默认路径，改配置后实际路径随之变化。
 
 ## 功能清单
 

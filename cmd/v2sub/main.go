@@ -47,10 +47,8 @@ func run() error {
 			return err
 		}
 		if _, err := v2ray.NewWriter(v2ray.WriteOptions{
-			OutputDir:  cfg.OutputDir,
-			Apply:      cfg.V2Ray.Apply,
-			ReloadCmd:  cfg.V2Ray.ReloadCmd,
-			RestartCmd: cfg.V2Ray.RestartCmd,
+			OutputDir: cfg.OutputDir,
+			Apply:     "write_only",
 		}); err != nil {
 			return err
 		}
