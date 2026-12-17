@@ -451,11 +451,12 @@ func (s *Service) evaluateLocked(now time.Time) {
 		names[name] = true
 		st, ok := s.subs[name]
 		if !ok {
-			st = &SubState{Name: name, Format: "base64", Provider: "auto"}
+			st = &SubState{Name: name, Provider: "auto"}
 			s.subs[name] = st
 			s.subOrder = append(s.subOrder, name)
 		}
 		st.Provider = "auto"
+		st.Format = "base64"
 		st.Stale = false
 		st.UUID = p.UUID
 		st.Available, st.Link, st.Node, st.Port, st.IP, st.Key, st.Error, st.ErrorKind = false, "", nil, 0, "", "", "", ""
