@@ -446,11 +446,13 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	writeJSON(w, status, map[string]any{
-		"status":          h.Status,
-		"last_refresh_at": h.LastRefreshAt,
-		"last_error":      h.LastError,
-		"providers":       s.svc.Providers(),
-		"v2ray":           h.V2Ray,
+		"status":              h.Status,
+		"last_refresh_at":     h.LastRefreshAt,
+		"last_error":          h.LastError,
+		"providers":           s.svc.Providers(),
+		"v2ray":               h.V2Ray,
+		"config_reloaded_at":  h.ConfigReloadedAt,
+		"config_reload_error": h.ConfigReloadErr,
 	})
 }
 

@@ -42,6 +42,8 @@ cp config.example.yaml config.yaml   # 按需修改
 
 失配（端口变、规则停用、STUN 关闭）的项保留在列表并标记原因；可在面板临时移除，若端口仍匹配，下次刷新自动加回。
 
+代理配置（`config_files` / `config_dirs` / 进程发现）在运行时热重载：每次定时刷新与 `POST /v1/refresh` 都会按文件内容指纹检测变化，仅在变化时重新读取并重新生成订阅与 `combined.json`；文件被原子替换、删除、新增或目录内容变化都能感知，内容未变则不会重复写入。最近一次重载时间与错误可通过 `/healthz` 与刷新响应的 `config_reloaded_at` / `config_reload_error` 查看。
+
 ## 接口
 
 | 路径 | 鉴权 | 说明 |

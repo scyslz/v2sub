@@ -7,10 +7,14 @@ package discover
 
 import (
 	"crypto/ecdh"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -111,6 +115,75 @@ func Scan(opts Options) Result {
 		}
 	}
 	return res
+}
+
+// configPaths returns, in deterministic order, the config files that Scan
+// would read for the given options. Used by Fingerprint so change detection
+// watches exactly the same set of paths as the actual scan.
+func configPaths(opts Options) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" || seen[path] {
+			return
+		}
+		seen[path] = true
+		out = append(out, path)
+	}
+	for _, f := range opts.Files {
+		add(f)
+	}
+	for _, d := range opts.Dirs {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+				continue
+			}
+			add(filepath.Join(d, e.Name()))
+		}
+	}
+	if opts.Processes {
+		for _, path := range configsFromProcesses() {
+			add(path)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Fingerprint returns a hash of the contents of every config file the given
+// options would scan. Missing or unreadable files contribute a marker to the
+// hash, so deletion, creation and atomic replacement (rename over the path)
+// all change the fingerprint. A file touched without a content change does not.
+// The returned error is non-nil only when no path could be inspected at all;
+// individual unreadable paths are part of the digest rather than an error, so
+// a temporarily removed config is detected as a change.
+func Fingerprint(opts Options) (string, error) {
+	paths := configPaths(opts)
+	h := sha256.New()
+	for _, path := range paths {
+		h.Write([]byte(path))
+		h.Write([]byte{0})
+		b, err := os.ReadFile(path)
+		if err != nil {
+			h.Write([]byte{0}) // missing/unreadable is a state worth detecting
+			continue
+		}
+		h.Write(b)
+		h.Write([]byte{0})
+	}
+	if len(paths) == 0 {
+		return "", fmt.Errorf("没有可检测的代理配置源")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func configsFromProcesses() []string {

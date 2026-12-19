@@ -37,6 +37,81 @@ func TestScanFilesDirsAndComments(t *testing.T) {
 	}
 }
 
+func TestFingerprintDetectsContentReplaceAndPaths(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "xray.json")
+	write := func(s string) {
+		if err := os.WriteFile(f, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"inbounds":[{"tag":"a"}]}`)
+	opts := Options{Files: []string{f}}
+
+	fp1, err := Fingerprint(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rewriting identical content (even with a new mtime) must not change it.
+	write(`{"inbounds":[{"tag":"a"}]}`)
+	fp2, err := Fingerprint(opts)
+	if err != nil || fp2 != fp1 {
+		t.Fatalf("identical content changed fingerprint: %q -> %q (%v)", fp1, fp2, err)
+	}
+	// Content change (as an atomic replace would produce) changes it.
+	write(`{"inbounds":[{"tag":"b"}]}`)
+	fp3, err := Fingerprint(opts)
+	if err != nil || fp3 == fp1 {
+		t.Fatalf("content change not detected: %q -> %q (%v)", fp1, fp3, err)
+	}
+	// Deletion must be detected and not error.
+	if err := os.Remove(f); err != nil {
+		t.Fatal(err)
+	}
+	fp4, err := Fingerprint(opts)
+	if err != nil || fp4 == fp3 {
+		t.Fatalf("delete not detected: %q -> %q (%v)", fp3, fp4, err)
+	}
+	// Recovery restores the original fingerprint.
+	write(`{"inbounds":[{"tag":"a"}]}`)
+	fp5, err := Fingerprint(opts)
+	if err != nil || fp5 != fp1 {
+		t.Fatalf("restore mismatch: %q -> %q (%v)", fp1, fp5, err)
+	}
+}
+
+func TestFingerprintTracksDirAdditionsAndNoSources(t *testing.T) {
+	dir := t.TempDir()
+	opts := Options{Dirs: []string{dir}}
+	initial := filepath.Join(dir, "base.json")
+	if err := os.WriteFile(initial, []byte(`{"inbounds":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp1, err := Fingerprint(opts)
+	if err != nil || fp1 == "" {
+		t.Fatalf("empty dir fingerprint: %q %v", fp1, err)
+	}
+	p := filepath.Join(dir, "new.json")
+	if err := os.WriteFile(p, []byte(`{"inbounds":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp2, err := Fingerprint(opts)
+	if err != nil || fp2 == fp1 {
+		t.Fatalf("dir addition not detected: %q -> %q (%v)", fp1, fp2, err)
+	}
+	// A non-JSON file does not affect the fingerprint.
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("ignored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp3, err := Fingerprint(opts)
+	if err != nil || fp3 != fp2 {
+		t.Fatalf("non-json file changed fingerprint: %q -> %q (%v)", fp2, fp3, err)
+	}
+	if _, err := Fingerprint(Options{}); err == nil {
+		t.Fatal("expected error when no sources are configured")
+	}
+}
+
 func TestRealityPublicKeyDerivation(t *testing.T) {
 	dir := t.TempDir()
 	cfg := `{"inbounds":[{"tag":"rv","port":443,"protocol":"vless","streamSettings":{"security":"reality","realitySettings":{"privateKey":"2OsrdHNt_hA8OtzRJ4eyWKMk5SHHT5Wky-IVSvbR2kM","shortIds":[""],"serverNames":["www.microsoft.com"]}}}]}`

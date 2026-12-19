@@ -76,13 +76,15 @@ type ApplyStatus struct {
 }
 
 type Health struct {
-	Status        string      `json:"status"`
-	LastRefreshAt time.Time   `json:"last_refresh_at"`
-	LastError     string      `json:"last_refresh_error,omitempty"`
-	StaleCount    int         `json:"stale_providers"`
-	AvailableSubs int         `json:"available_subscriptions"`
-	TotalSubs     int         `json:"total_subscriptions"`
-	V2Ray         ApplyStatus `json:"v2ray"`
+	Status           string      `json:"status"`
+	LastRefreshAt    time.Time   `json:"last_refresh_at"`
+	LastError        string      `json:"last_refresh_error,omitempty"`
+	StaleCount       int         `json:"stale_providers"`
+	AvailableSubs    int         `json:"available_subscriptions"`
+	TotalSubs        int         `json:"total_subscriptions"`
+	V2Ray            ApplyStatus `json:"v2ray"`
+	ConfigReloadedAt time.Time   `json:"config_reloaded_at,omitempty"`
+	ConfigReloadErr  string      `json:"config_reload_error,omitempty"`
 }
 
 type AutoPairInfo struct {
@@ -117,6 +119,10 @@ type Service struct {
 	statePath      string
 	now            func() time.Time
 	pending        []v2ray.Mapping
+
+	configFP         string
+	configReloadedAt time.Time
+	configReloadErr  string
 }
 
 type persistedProvider struct {
@@ -184,10 +190,14 @@ func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
 		allUUID: "", now: time.Now,
 		apply: ApplyStatus{Mode: "combined", OutputDir: cfg.OutputDir, UpToDate: true},
 	}
-	s.discovered = discover.Scan(discover.Options{
-		Files: cfg.ConfigFiles, Dirs: cfg.ConfigDirs, Processes: cfg.DiscoverProcesses,
-	})
+	s.discovered = discover.Scan(s.discoverOptions())
 	log.Info("发现代理配置", "files", s.discovered.Files, "inbounds", len(s.discovered.Inbounds))
+	if fp, err := discover.Fingerprint(s.discoverOptions()); err != nil {
+		log.Warn("计算代理配置指纹失败，热重载将不可用", "error", err)
+		s.configReloadErr = err.Error()
+	} else {
+		s.configFP = fp
+	}
 	if cfg.DataDir != "" {
 		s.statePath = filepath.Join(cfg.DataDir, "state.json")
 		s.loadState()
@@ -206,6 +216,28 @@ func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
 }
 
 func (s *Service) Config() *config.Config { return s.cfg }
+
+// discoverOptions is the single source of truth for both scanning and
+// fingerprinting proxy config sources.
+func (s *Service) discoverOptions() discover.Options {
+	return discover.Options{
+		Files: s.cfg.ConfigFiles, Dirs: s.cfg.ConfigDirs, Processes: s.cfg.DiscoverProcesses,
+	}
+}
+
+// ConfigReloaded reports when the proxy config was last reloaded at runtime.
+func (s *Service) ConfigReloaded() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.configReloadedAt
+}
+
+// ConfigReloadError reports the last proxy config fingerprint/reload error.
+func (s *Service) ConfigReloadError() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.configReloadErr
+}
 
 func (s *Service) SubUUID(name string) string {
 	s.mu.RLock()
@@ -407,10 +439,48 @@ func (s *Service) reconcile() {
 	}
 }
 
+// reloadConfigIfChanged re-reads proxy config sources when their content
+// fingerprint changes. Called at the start of every refresh, so both the
+// periodic goroutine and POST /v1/refresh pick up config edits. The actual
+// re-rendering happens in the normal reconcile/evaluate/applyOutput flow that
+// follows in Refresh; this only refreshes s.discovered and records status.
+func (s *Service) reloadConfigIfChanged() {
+	fp, err := discover.Fingerprint(s.discoverOptions())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		if s.configReloadErr != err.Error() {
+			s.log.Warn("计算代理配置指纹失败，跳过热重载", "error", err)
+			s.configReloadErr = err.Error()
+		}
+		return
+	}
+	if s.configReloadErr != "" {
+		s.log.Info("代理配置指纹恢复可用")
+		s.configReloadErr = ""
+	}
+	if fp == s.configFP {
+		return
+	}
+	first := s.configFP == ""
+	s.configFP = fp
+	before := s.discovered.Files
+	s.discovered = discover.Scan(s.discoverOptions())
+	s.configReloadedAt = s.now().UTC()
+	if first {
+		// First successful fingerprint: initial Scan in New already used it.
+		return
+	}
+	s.log.Info("发现代理配置变化，已重新加载",
+		"old_files", before, "files", s.discovered.Files, "inbounds", len(s.discovered.Inbounds))
+}
+
 // Refresh fetches upstream, reconciles matches, publishes and writes config.
 func (s *Service) Refresh(ctx context.Context, force bool) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
+	s.reloadConfigIfChanged()
+
 	snap, fetched, err := s.provider.Fetch(ctx, force)
 	if err != nil {
 		s.log.Warn("上游拉取失败", "error", err, "has_old_data", snap.HasData)
@@ -654,7 +724,7 @@ func (s *Service) Health() Health {
 	}
 	s.mu.RLock()
 	h := Health{LastRefreshAt: s.lastRefresh, LastError: s.lastRefreshErr, StaleCount: stale,
-		TotalSubs: len(s.subs)}
+		TotalSubs: len(s.subs), ConfigReloadedAt: s.configReloadedAt, ConfigReloadErr: s.configReloadErr}
 	for _, st := range s.subs {
 		if st.Available {
 			h.AvailableSubs++
